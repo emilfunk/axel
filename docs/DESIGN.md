@@ -1427,5 +1427,8 @@ another factory's thread, and the blueprint. An
 edit that breaks the tree keeps the last good factory on screen with its error
 count. `n` starts a new ask: a thread in the chosen repository's checkout,
 handed to the foreman with the factory to follow, shown in the panes beside.
-The blueprint lights the stage each worker was last handed (the `stage:
-<name>` line the foreman opens a handoff with), spinning while it runs. The work queue and run progress come with the runner.
+Every ask is a record in the factory's ledger (`axel-line`): the floor
+lists them by what needs the owner first, tracks off-the-books threads with
+`t`, closes, reopens and drops with `c`, `r` and `x`, and lights the
+blueprint stages the asks are on. Each foreman session records its ask with
+the `ask_update` tool and reads every ask with `ask_list`. The work queue and run progress come with the runner.

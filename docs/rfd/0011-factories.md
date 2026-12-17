@@ -625,13 +625,10 @@ answer the thread view sends.
 
 #### The blueprint, live
 
-Until the runner reports stages, the floor reads them from the handoffs: the
-foreman begins every message it hands a worker with `stage: <name>` (its
-kickoff says so), and the floor takes the last prompt each worker received
-on the factory's work. That stage is drawn bright with its worker's state:
-spinning while it works, ⏸ when it waits on the owner, ✗ when its session
-failed, ✓ when done. Everything else stays dim. It is a convention, not
-enforcement; the runner will replace it with the stages it drives.
+The blueprint lights the stages the open asks are on (see "The assembly
+line"): spinning while running, ⏸ waiting on the owner, ✗ when the ask's
+thread failed, ✓ done and not yet closed; the most urgent mark wins when
+several asks share a stage. Everything else stays dim.
 
 #### Starting work from the floor
 
@@ -701,6 +698,43 @@ boundaries stated flatly, a report at the end): a `simplify` stage, an
 adversarial review stage, and `commit-style` and `commit-shaping` skills.
 The commit skill keeps the owner's Conventional Commits header and writes
 the body in plain words. `axel factory new` (phase 5) scaffolds them.
+
+### The assembly line: a ledger of asks
+
+Built on 2026-12-17, after asks felt lost: each lived only as a thread and
+a foreman session's memory, so no one could say where any of them stood.
+An ask is now a record that code keeps, in one ledger per factory
+(`crates/line`, `AXEL_HOME/line/<handle>/ledger.db`).
+
+- **The record.** Each ask has its number, the owner's words verbatim, its
+  repository, its status (queued, running, waiting, done, closed, dropped),
+  its stage, its threads and its recent notes.
+- **Who moves what, in a pure reducer.** The owner creates, closes, drops
+  and reopens. The foreman moves an ask through stages and reports it done,
+  and a foreman session may move only the ask its own thread belongs to.
+  Only a done ask closes or reopens; a closed or dropped ask accepts
+  nothing; a thread belongs to one ask; every text and count is bounded. A
+  refused command changes nothing.
+- **One foreman, many sessions, one ledger.** `send` reaches only agents on
+  the caller's thread, so each ask keeps its own thread and foreman session;
+  the ledger is what makes them one foreman. Every session reads every ask
+  with `ask_list` and records its own with `ask_update`, which check that
+  the caller is the factory's foreman (its public key, recorded by the owner
+  when the floor opens).
+- **The journal.** Commands are journaled with request keys in SQLite, as
+  `axel-swarm` does: an immediate transaction, catch-up with other writers,
+  apply, commit. Replay re-applies each command and checks its receipt
+  against the one recorded at acceptance, so a tampered journal is reported.
+  Replay does not re-check the factory's stages and repositories, so a
+  renamed stage does not make an old journal unreadable.
+- **On the floor.** ASKS lists every open ask by what needs the owner first
+  (waiting, done, running, queued); `c` closes, `r` reopens, `x` twice
+  drops. NOT TRACKED lists the factory's threads no ask accounts for, and
+  `t` tracks one. A new ask from `n` is recorded before the foreman is
+  summoned, and its kickoff names its number and the tools.
+
+Not yet: dependencies between asks (the DAG below) and a controller that
+starts them; the foreman still routes by its kickoff.
 
 ### The work queue: a DAG of work items
 
@@ -868,6 +902,12 @@ nothing is spelled twice; settled in `CONTRACTS.md` in phase 2.
   stop and revisit ADR 0013 instead of forking it.
 
 ## What we learned
+
+- 2026-12-17 (assembly line, opus): A single foreman session cannot run
+  several asks: `send` reaches only agents on the caller's thread and
+  replies come back there. So "one foreman" is one agent whose sessions
+  share a ledger, not one session. The ledger also replaced reading stages
+  out of handoff prompts: the floor now lights stages from recorded state.
 
 - 2026-12-17 (floor, opus): Asks went missing in two ways. A failed ask's
   error was cleared by the next store refresh and its text dropped, so it
