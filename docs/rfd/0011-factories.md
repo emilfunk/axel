@@ -56,10 +56,10 @@ Commands, records and types below are proposals until they land in
 | Factory spec | Axel | Exists today |
 |---|---|---|
 | Factory | a registered factory (new owner record) that owns one team | no |
-| Worker (`workers/<name>/worker.md`) | agent profile, plus this machine's instance | yes |
+| Worker (`workers/<name>/worker.md`) | a shared agent profile named by the worker, a member of the factory's team; the factory supplies its settings at launch | profiles yes, per-team settings no |
 | Foreman | the team's lead | yes |
 | `skills/**`, `workers/<name>/skills/**` | team skills, agent skills | yes |
-| `repositories`, `requiredRepos` | thread projects and worktrees | yes |
+| `repositories`, `requiredRepos` | clones under `<factory>/repos/`, worktrees under `<factory>/worktrees/` | projects yes, this layout no |
 | Blueprint, stage, scope | a factory run on a thread; stage visits; child threads | **no** |
 | Child run | a managed session admitted through `axel-swarm` | controller yes, this use no |
 | Transition (`to`, `when`) | a typed, validated tool call recorded in the log | **no** |
@@ -90,11 +90,64 @@ Two inputs are kept apart on purpose:
 - **The tree** is portable and may belong to someone else. Axel-specific
   *policy* that should travel with it (limits, runtime mode) goes under the
   spec's extension prefix, `x-axel`.
-- **Bindings** are facts about this machine and this owner: where a repository
-  is checked out, which Rex host stands in for a runner, which harness and
-  model a Warp model name means, where a secret comes from. They live in
-  `AXEL_HOME/factories/<handle>/bindings.yaml`, are never replicated, and are
-  never written into the tree.
+- **Bindings** are facts about this machine and this owner: which Rex host
+  stands in for a runner, which harness and model a Warp model name means,
+  where a secret comes from. They live in `<factory>/local/bindings.yaml`,
+  which is gitignored and never replicated. Repository paths are not
+  bindings: the layout fixes them (see "On disk").
+
+### On disk: one directory per factory
+
+Ruled by the owner on 2026-12-17. Everything a factory needs on a machine
+lives under one directory, and every directory under a configured root is a
+factory:
+
+```
+~/Coding/factories/                  factories_root, set in Axel's config
+├── scarce/                          a git repo: the factory definition
+│   ├── factory.yaml                 ┐
+│   ├── workers/ stages/ skills/     │ committed: the spec tree
+│   ├── automations/                 ┘
+│   ├── .gitignore                   ignores repos/, worktrees/, local/
+│   ├── repos/<name>/                clones of the repositories factory.yaml lists
+│   ├── worktrees/<thread>-<agent>/  made by Axel for threads and runs
+│   └── local/bindings.yaml          this machine only
+└── solana-foundation/               same shape
+```
+
+- **Discovery, no registration.** A directory under `factories_root` holding
+  a `factory.yaml` is a factory; its directory name is its handle. A new
+  factory is `mkdir` plus `factory.yaml`. Loading the root is bounded by
+  `FACTORIES_MAX = 32` (equal to `WORKERS_MAX`; a root with more is a mistake).
+- **Membership follows from the layout.** A repository belongs to the factory
+  whose `repos/` holds it, so it cannot belong to two. `factory.yaml` stays
+  the source of truth: `check` flags a clone in `repos/` that `repositories`
+  does not list, and a listed repository with no clone. A repository's
+  GitHub owner plays no part (`lgalabru/codama-renderers-python` lives in
+  `solana-foundation/repos/`).
+- **`axel factory sync HANDLE`** clones each listed repository missing from
+  `repos/` and writes a `local/bindings.yaml` skeleton naming every unbound
+  name. It never deletes a clone.
+- **`axel factory adopt DIR HANDLE`** moves an existing checkout into
+  `repos/`. It refuses when the checkout has uncommitted changes, stashes,
+  unpushed branches or linked worktrees, or when its remote is not listed by
+  the factory, so a move never loses work. Each existing duplicate checkout
+  (`axel`, `axel-main`, `axel-next`, …) is adopted once and the rest become
+  worktrees or are removed by the owner.
+- **Worktrees are per factory.** A thread on a factory repository gets its
+  worktree under that factory's `worktrees/`. Repositories outside every
+  factory keep today's `AXEL_HOME/worktrees/`. Today that path is built in
+  three places (`paths::worktrees_dir()` and two hand-built joins in
+  `cmd/host.rs`); they become one function of the project.
+- **The tree is always where its repositories are.** Any machine that can work
+  on a factory repository has the factory checkout around it, so launch reads
+  worker settings and skills from disk and no device needs the effective
+  factory replicated.
+- **The loader skips `repos/`, `worktrees/` and `local/` by name**, before
+  counting files against `TREE_FILES_MAX`; one clone alone would exceed it.
+
+Repositories are not modified: Axel writes nothing into them. A repository
+may override factory settings in its `AXEL.md` frontmatter (see "Layering").
 
 ### The loader: `axel-factory` (new crate, pure)
 
@@ -105,8 +158,8 @@ call and starts no process.
 
 Pipeline, each step a function with a typed input and output:
 
-1. **Read** the tree under a root, bounded (limits below). Symlinks are not
-   followed. Files outside the spec's layout (§2) are ignored, except that an
+1. **Read** the tree under a root, bounded (limits below), skipping
+   `repos/`, `worktrees/` and `local/`. Symlinks are not followed. Files outside the spec's layout (§2) are ignored, except that an
    unknown file directly under a known resource directory is a note.
 2. **Parse** YAML files and Markdown frontmatter into raw types that mirror the
    0.2.0 schemas: unknown keys rejected, `x-*` keys kept, duplicate mapping
@@ -249,19 +302,18 @@ armed automation without one is refused.
 #### Bindings (this machine, never replicated)
 
 ```yaml
-# AXEL_HOME/factories/acme/bindings.yaml
+# ~/Coding/factories/acme/local/bindings.yaml
 harnessDefault: claude            # what the `model:` shorthand selects
 harnesses: { claude-code: claude } # spec harness type → Axel HarnessKind
 models:    { auto: "", gpt-6-1-sol-high: <a model this owner can use> }   # "" = harness default
-repositories: { acme/api-service: ~/Coding/api-service }
 runners:   { linux-standard: local, macos-build: mini }
 secrets:   { GITHUB_TOKEN: env:GITHUB_TOKEN }
 ```
 
-`axel factory add` writes a skeleton listing every name the tree uses, each
+`axel factory sync` writes a skeleton listing every name the tree uses, each
 unbound. `check` needs no bindings. `apply` needs every harness and model the
-effective workers use. `run` needs the repositories, runners and secrets of the
-workers it can reach. A missing binding is reported by name; nothing is guessed.
+effective workers use. `run` needs the repositories cloned under `repos/`,
+and the runners and secrets of the workers it can reach. A missing binding is reported by name; nothing is guessed.
 A model name absent from `models` is passed through unchanged.
 
 ### Apply: the static half
@@ -271,15 +323,22 @@ Vec<Change>`; `apply` executes the changes and signs them. `Change` is an enum:
 `CreateProfile`, `UpdateProfile`, `ArchiveProfile`, `CreateTeam`, `UpdateTeam`,
 `AddSchedule`, `CancelSchedule`, `RecordFactory`.
 
-- **Profiles.** Worker `<w>` of factory `<h>` becomes profile `<h>-<w>`
-  (`acme-foreman`), so two factories can each have a foreman and `@acme-foreman`
-  is addressable. Harness, model, effort (`reasoningLevel`), prompt (the body),
-  skills (the worker's skill directory) and `runtime_mode` (`x-axel.mode`, else the
-  owner's default for new agents) come from the effective worker. Colour is
-  assigned once and not managed. Apply also creates this machine's instance.
+- **Profiles are shared agents (D3).** Worker `<w>` maps to the profile named
+  `<w>`: `workers/foreman/` in both `scarce` and `solana-foundation` is the one
+  `@foreman`, with one key and one history. Apply creates the profile when it
+  does not exist and never rewrites an existing one. What differs per factory
+  (prompt body, model, harness, effort, worker skills, `x-axel.mode`) is not
+  stored on the profile: launch reads it from the factory of the thread's
+  project and applies it over the profile's own settings for that session.
+  A worker that truly differs gets a different directory name, and so a
+  different agent.
 - **Team.** One team named `<h>`: every worker a member with its `workerRole`
   as role text, the foreman as lead, the tree's `skills/` as its skill source,
-  reach `lead`. Axel still never routes by role.
+  reach `lead`. Axel still never routes by role. A profile may be a member of
+  several factory teams; launch installs the skills of **only** the team whose
+  factory owns the thread's project. Today `install_skills` merges every team
+  of the profile, which would leak one factory's skills into the other; that
+  changes in phase 2.
 - **Schedules.** One `ScheduleSpec` per supported schedule trigger of an
   enabled automation: recipient the target worker's instance (the foreman by
   default), a new thread per run titled with the automation's display name, the
@@ -296,15 +355,17 @@ Rules the implementation must hold:
 
 - **Idempotent.** Applying an unchanged tree produces zero changes and signs
   nothing. Assert it in a test by applying twice and comparing the log length.
-- **Tree wins.** A profile or team listed in the factory record is overwritten
-  by the next apply. `plan` shows such hand edits as drift, by comparing with
-  `AgentProfile::same_definition`. `axel agent edit` and `axel team edit` on an
-  owned object print which factory owns it and that apply will overwrite it.
+- **Tree wins for what the factory owns:** its team, schedules and record.
+  The next apply overwrites hand edits to them; `plan` shows them as drift
+  first, and `axel team edit` on an owned team prints which factory owns it.
+  Shared profiles are not owned by any factory and are never overwritten.
 - **Renames are path moves** (spec §2). A worker directory that disappears
-  archives its profile; a new one creates a profile. Apply never guesses that
-  one became the other.
-- **No orphan.** `axel factory rm` archives the team and profiles, cancels the
-  schedules and marks the record archived. It refuses while a run is active.
+  removes that member from the team; a new one adds a member, creating the
+  profile if needed. Apply never guesses that one became the other.
+- **No orphan.** `axel factory rm` archives the team, cancels the schedules
+  and marks the record archived; profiles stay, since other factories or
+  plain threads may use them. It refuses while a run is active, and it never
+  touches `repos/` or `worktrees/`.
 - **All or nothing per apply.** Compute every change, check every limit and
   binding, then write. A failure part-way leaves the previous record in place
   and reports which changes landed; the next apply converges.
@@ -489,8 +550,9 @@ saying the owner agreed is never one.
 
 ```
 axel factory check [PATH] [--json]         validate; print diagnostics and the support report
-axel factory add PATH [--handle NAME]      register a tree; write the bindings skeleton
-axel factory ls | show HANDLE              registered factories; workers, team, schedules, drift, unbound names
+axel factory ls | show HANDLE              factories under factories_root; workers, team, repos, drift, unbound names
+axel factory sync HANDLE                   clone missing repositories into repos/; write the bindings skeleton
+axel factory adopt DIR HANDLE              move an existing checkout into repos/, refusing if work could be lost
 axel factory plan HANDLE                   the changes apply would make
 axel factory apply HANDLE                  make them (owner key)
 axel factory rm HANDLE                     archive what it owns
@@ -521,7 +583,7 @@ work and not required for any gate below.
 | `axel-swarm` | nothing in phases 1 to 2; in phase 3 only what the contract discussion decides for the blueprint journal |
 | `axel-mcp` | `stage_report`, `stage_gate`, `stage_transition`, offered to run sessions only |
 | `axel-acp` | nothing new expected; the controller uses the existing host and `mode_cap` |
-| `axel` (bin) | `cmd/factory/`: check, registry, plan/apply, the run controller, the panel |
+| `axel` (bin) | `cmd/factory/`: check, discovery, sync, adopt, plan/apply, the run controller, the panel; worktrees placed per factory; launch applies the thread's factory settings and installs only that team's skills |
 | `axel-tui` | the run panel; the ownership line in agent and team views |
 
 ## Delivery plan and acceptance gates
@@ -567,8 +629,8 @@ recommendations that the sketch assumes. D2 must be ruled before phase 3.
 |---|---|---|
 | D1 | Does a factory generate a team, or become a concept beside teams? | **Ruled: generate a team.** The team stays the runtime object; the factory is its source. |
 | D2 | May a model choose transitions when confined to declared edges and checked by code? | Open. Recommended: yes. It is the only reading of the spec that keeps the controller deterministic. |
-| D3 | Profile names for workers | Open. The owner finds `<handle>-<worker>` too long (`@solana-foundation-foreman`). Must stay unique across factories. |
-| D4 | Two inputs: `x-axel` in the tree for portable policy, a local bindings file for machine facts | Yes. One file would either leak local paths into a shared tree or make a foreign tree unusable. |
+| D3 | Profile names for workers | **Ruled: shared agents.** A worker maps to the profile of its name (`@foreman`), shared across factories; per-factory settings come from the thread's factory at launch. See "Apply". |
+| D4 | Two inputs: `x-axel` in the tree for portable policy, a local bindings file for machine facts | **Ruled with the layout:** bindings live in the factory's gitignored `local/`, and repository paths are fixed by `repos/`. See "On disk". |
 | D5 | Trees that declare `schemaVersion: v1alpha1` | **Ruled: accept.** Read as an alias through the five measured renames only (see "What we learned"), each reported as a note; anything else in a `v1alpha1` tree is an Error. |
 | D6 | Factory defaults with project overrides, and how a repository joins a factory | **Ruled**: any number of factories; a project may override any field. See "Layering: factory, project, run". |
 
@@ -580,8 +642,8 @@ recommendations that the sketch assumes. D2 must be ruled before phase 3.
 | ~~Can a controller post an owner-only question?~~ | Answered 2026-12-17: it can post kind 12, but no answer path checks the signer today; see "Gates". The fake-host test still comes before the controller. |
 | ~~Per-session MCP servers and secrets?~~ | Answered 2026-12-17: `HostConfig` has `mcp_servers` and `env`; `LaunchOptions` passes neither. Exposing them is phase 2 work. Offering the three stage tools to run sessions only needs a per-session tool router in `axel-mcp`, which has none today. |
 | ~~Agent skill over team skill?~~ | Answered 2026-12-17: no. `install_skills` lets a team skill win over a project or global one (`launch.rs`), and a profile holds skill names, not sources. D6 needs project over factory and the spec needs worker over factory, so the order changes in phase 2. |
-| Skill sources that are directories do not exist on another device. | Decide whether a factory record should carry a git source for the tree, pinned by commit, as `AXEL.lock` pins project skills. |
-| Should the record embed the effective factory so any device can run it? | Measure the encoded size on the fixtures; under a few hundred KiB it could ride in kind 125, otherwise a run stays on a machine that has the tree. |
+| ~~Skill directories on another device~~ | Answered 2026-12-17 by the layout: a machine with a factory repository has the factory checkout around it. |
+| ~~Embed the effective factory in the record?~~ | No longer needed: the tree is on disk wherever its repositories are. The record carries the digest only. |
 | How much to reserve per child start, and what to charge when usage is missing | Reuse the swarm rule (equal share, missing usage charges the reservation) for the first real run and record the overshoot. |
 | Does a gate that waits overnight consume the deadline? | Count the owner's wait from the first real runs; if gates dominate, make the deadline cover active time only. |
 | How do shared components carry several versions (tags, history, a registry)? Their files use `agent.md` and `agentType`, not the open spec's `worker.md`. | Read `factory-components`' maintaining guide and catalog before scoping phase 5. |
@@ -599,10 +661,9 @@ factory   scarce/, solana-foundation/  defaults: skills, workers, blueprint, gat
     run       flags on `factory run`    this run only
 ```
 
-- **Membership is declared, never inferred from the owner.** A repository
-  belongs to the factory whose `repositories` lists it; `lgalabru/foo` can
-  sit in `solana-foundation`. A repository listed by two applied factories is
-  refused by `apply`.
+- **Membership is declared, never inferred from the GitHub owner.** A
+  repository belongs to the factory whose `repositories` lists it and whose
+  `repos/` holds its clone; `lgalabru/foo` can sit in `solana-foundation`.
 - **Project overrides live in the repository's `AXEL.md` frontmatter**,
   versioned with it, so they move when the repository moves.
 - **A project may override any field** the factory sets: skills, per-worker
@@ -641,6 +702,15 @@ nothing is spelled twice; settled in `CONTRACTS.md` in phase 2.
   stop and revisit ADR 0013 instead of forking it.
 
 ## What we learned
+
+- 2026-12-17: The owner ruled D3 (shared agents) and the layout: one
+  directory per factory holding its spec tree, its clones and its worktrees.
+  The layout settles membership, removes repository-path bindings, and
+  removes the need to replicate the tree. In ~/Coding, 93 checkouts have a
+  `solana-foundation/` or `lgalabru/` remote, several of them duplicates of
+  one repository (seven of `lgalabru/axel`), which `adopt` collapses; others,
+  such as `scarce-studio`, live on a non-GitHub forge that `codeForges` must
+  declare.
 
 - 2026-12-17 (phase 0, opus): Validated all 22 examples (162 files) against
   the 0.2.0 schemas with `schemaVersion` rewritten in memory: 0 pass. The
