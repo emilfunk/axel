@@ -577,41 +577,52 @@ There is one way to start a run. `axel thread new` gains no `--factory` flag.
 ### The floor: a display for running factories
 
 Asked for by the owner on 2026-12-17. Running factories is a different
-mindset from working in one thread, so it gets its own display, `axel floor`,
-one key away from the thread view and back. Both read the same store; the
-floor adds no record of its own.
+mindset from working in one thread: a high-level view of who is doing what,
+what waits on the owner, and what is ready to review. It gets its own
+display, built in step 1 as `axel factory open [PATH]`.
+
+**Three panes.** Inside Rex the floor is a window of three panes: the floor
+on the left, and on the right, 48 columns wide (about 350 px), the existing
+conversation pane above the existing composer pane. Picking a worker, a
+thread or a question on the floor points both at its thread; they are the
+same pane programs a thread window runs, in a mode that follows a focus file
+(`AXEL_HOME/floor/<factory>-<hash>/focus`, written whole then renamed) and
+reprint when it changes. Outside Rex, the floor alone.
 
 ```
-┌ FLOOR ── all factories ▾ ─────────────────────────────────── $14.20 today ┐
-│ NEEDS YOU (3)                                                             │
-│ ▸ ⏸ spec approval   sf · agent-gateway   spec PR #41                 2h   │
-│   ⏸ next step       scarce · solex       triage → spec | implement?  20m  │
-│   ⏸ merge decision  sf · ai-skills       PR #12 · CI ✓ · review ✓     5m  │
-├────────────────────────────────────────┬──────────────────────────────────┤
-│ READY TO REVIEW                        │ WORKING                          │
-│   ai-skills  PR #12  +184 −22          │ @implementer  sf · agent-gateway │
-│   axel       branch  +41 −3            │   implement · 14m · $0.80        │
-├────────────────────────────────────────┴──────────────────────────────────┤
-│ RUNS  sf: 3 active · 1 parked    NEXT  Mon 09:00 weekly-deps (sf)         │
-└───────────────────────────────────────────────────────────────────────────┘
- enter act   c chat   d diff   t open thread   f filter factory   p pause
+┌ ◆ solana-foundation  ✓ ready ─────────────────────┬ conversation (existing) ─┐
+│ NEEDS YOU  1                                      │ …                        │
+│ ▸ ? @implementer  keep the old flag?              │                          │
+│ QUEUE / WORK                                      │                          │
+│   ⠸ rate limiting        implementer              │                          │
+│ WORKERS                                           ├ composer (existing) ─────┤
+│   ★ foreman      · idle                  ▁▂█▄     │ > …                      │
+│     implementer  ⠸ working rate limiting ▃▅▇▆     │                          │
+│ BLUEPRINT (the check drawing; ◐ on running steps) │                          │
+└───────────────────────────────────────────────────┴──────────────────────────┘
 ```
 
-- **Needs you** is one queue across every factory, ordered by how long each
-  item has blocked work: gates, `next: owner` choices, merge decisions and
-  agents' questions (`Store::pending_requests` already lists the last kind).
-  `enter` answers in place; the answer is the same signed owner answer the
-  thread view would send.
-- **Ready to review** lists branches and PRs whose run passed its own review
-  stage; `d` opens the diff in the existing reader (ADR 0010).
-- **Working** shows each agent's stage, repository, elapsed time and spend,
-  from hook and ACP status.
-- **Runs and automations**: parked runs with their reason, next firings.
+**Live, in surfpool's pattern.** Producer threads send events on a channel:
+one reads the store every 500 ms, one loads the factory tree every second and
+sends it when its digest or diagnostics change, so the drawing follows edits
+to `factory.yaml` and an edit that breaks the tree keeps the last good
+version on screen. The loop drains at most 64 events a frame, draws, and
+polls keys for one 50 ms frame; it never waits on the store or the disk.
+Spinners advance with the frame. The state is a pure reducer, tested with
+scripted events.
+
+Sections, in step 1: what waits on the owner (questions and permissions from
+the factory's workers), the threads its workers are on, each worker with a
+live spinner, state, thread and spend spark (a worker is the agent of its
+name, D3), and the blueprint. Later steps add the work queue (below), runs
+with progress against their allowance, and "ready to review" (branches and
+PRs whose run passed its own review stage; `d` opens the existing diff
+reader, ADR 0010). Answering a gate in place sends the same signed owner
+answer the thread view sends.
 
 #### Chatting with a worker
 
-`c` on any worker opens a chat pane on the floor, bound to that worker's
-session on its stage's child thread; `t` opens the full thread instead. The
+Picking a worker shows its conversation and composer beside the floor. The
 owner may talk to any worker directly, bypassing the foreman.
 
 The foreman must know, and must not answer. The mechanism exists for one
@@ -630,11 +641,42 @@ replies, marked as owner-to-worker exchanges it was not asked to answer.
   worker may propose that edge; only a declared edge, chosen as the stage's
   `next` setting says, or an owner command moves the run.
 
-Until the floor lands, phase 3 reuses the swarm panel for one run: one row per
-stage with its visit count and phase, the open gate, sessions, spend against
-the allowance, and its keys. The floor's inbox, working and automations
-sections need no runner and can ship in phase 2; its stage and review
-columns arrive with phase 3.
+### The work queue: a DAG of work items
+
+Asked for by the owner on 2026-12-17. Two graphs, kept apart:
+
+| | Blueprint | Work queue |
+|---|---|---|
+| Nodes | stages | work items ("rate limiting", "fix CVE-2291") |
+| Edges | what comes next | B cannot start before A is done |
+| Cycles | allowed (revision loops) | never |
+| Scope | inside one run | across the factory |
+
+Each work item, once started, is one blueprint run; the queue decides what
+starts and in what order. It reuses `axel-swarm`'s task model, where a task
+may depend only on tasks that already exist, so the graph is acyclic by
+construction (RFD 0002 proposed the same graph).
+
+The foreman proposes, code disposes. The foreman (a model) does the
+dependency analysis and records items through a typed tool,
+`queue_add { title, after: [items], touches: [paths] }`. Code refuses a
+dependency on an item that does not exist, never runs two items whose
+`touches` overlap at once (the foreman's "never two workers on one branch",
+enforced), and orders the queue: ready items first, by priority then age;
+blocked items say what they wait on. The owner may reorder and add or remove
+dependencies, each signed as theirs; an agent's change is a proposal until
+the owner or code accepts it.
+
+```
+QUEUE
+  ▸ ● rate-limiting        running · implement            $1.20/5
+    ◌ config-refactor      ready                          ↑ unblocks 2
+    ⧗ quote-cache          waits on config-refactor
+    ⊘ fix-cve-2291         touches src/quote.rs (rate-limiting)
+```
+
+The queue needs the runner to start items (phase 3); the floor can show the
+foreman's proposed plan before that.
 
 ### Where the code goes
 
@@ -647,7 +689,7 @@ columns arrive with phase 3.
 | `axel-mcp` | `stage_report`, `stage_gate`, `stage_transition`, offered to run sessions only |
 | `axel-acp` | catch-up that spans a run's threads, so the foreman reads owner-to-worker exchanges without being prompted |
 | `axel` (bin) | `cmd/factory/`: check, discovery, sync, adopt, plan/apply, the run controller, the panel; worktrees placed per factory; launch applies the thread's factory settings and installs only that team's skills |
-| `axel-tui` | the floor (inbox, review, working, runs, chat pane); the run panel; the ownership line in team views |
+| `axel-tui` | the floor (`floor::{Floor, FloorEvent, run, producers}`, step 1 built), the blueprint drawing shared with `check`, following modes of the conversation and composer panes; later the queue and run columns |
 
 ## Delivery plan and acceptance gates
 
@@ -764,6 +806,13 @@ nothing is spelled twice; settled in `CONTRACTS.md` in phase 2.
   stop and revisit ADR 0013 instead of forking it.
 
 ## What we learned
+
+- 2026-12-17 (floor step 1, opus): The floor reuses the conversation and
+  composer panes rather than drawing its own chat. Restarting them as child
+  processes would have run their hang-up handlers, which undock the thread
+  window, so both gained a mode that follows a focus file in-process and
+  reprints on change. The store is read through the dashboard's own loader,
+  so the floor and the dashboard agree on states and sparks.
 
 - 2026-12-17 (phase 1, opus): `axel-factory` and `axel factory check` are
   built. Parsing to a `serde_norway::Value` first refuses duplicate keys at

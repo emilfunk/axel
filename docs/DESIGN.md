@@ -1406,3 +1406,20 @@ workers, 64 stages, scope depth 4, 16 edges and 8 gates a stage, 64
 automations, 256 diagnostics. Reading a tree at those bounds is at most
 512 MiB in the worst case but a real one is tens of files and kilobytes; the
 load is one pass, and its cost is the read.
+
+### The floor
+
+`axel factory open [PATH]` opens the floor of a factory (RFD 0011, "The
+floor"): inside Rex, a window of three panes, the floor on the left and the
+existing conversation and composer panes on the right, 48 columns wide. The
+floor writes the thread the owner picks to a focus file; the two panes follow
+it and switch in place. Outside Rex, the floor alone.
+
+The floor is surfpool's pattern: producer threads send `FloorEvent`s on a
+channel (the store read every 500 ms through the dashboard's loader; the
+factory loaded every second and sent when it changed), and the loop drains at
+most 64 a frame, draws, and polls keys for one 50 ms frame. It shows what
+waits on the owner from the factory's workers, the threads they are on, each
+worker's live state with a spinner and spend spark, and the blueprint. An
+edit that breaks the tree keeps the last good factory on screen with its error
+count. The work queue and run progress come with the runner.

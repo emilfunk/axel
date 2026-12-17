@@ -1268,3 +1268,36 @@ diagnostics: [Diagnostic], support: [SupportEntry] }`. Enum values are
 snake_case; `digest` is 64 hex digits; `source_version` is `"0.2.0"` or
 `"v1alpha1"`. The process exits with `exit_code`. `format` changes on any
 incompatible change to this shape.
+
+### The floor (axel-tui `floor`, `axel factory open`)
+
+```rust
+pub enum FloorEvent { Factory(Box<Loaded>), Store(Box<DashboardData>), Failed(String) }
+pub enum FloorAction { Nothing, Focus(String /* thread id */), Quit }
+pub enum Row { Request(String), Work(String), Worker(String) }   // drawn in this order
+impl Floor {
+    pub fn new(root: PathBuf, focus: Option<String>) -> Floor;
+    pub fn apply(&mut self, event: FloorEvent);                  // keeps the last factory that loaded without error
+    pub fn handle_key(&mut self, key: KeyEvent) -> FloorAction;  // ↑↓/jk select, Enter focus, q/Esc/Ctrl+C quit
+    pub fn requests(&self) -> Vec<&RequestRow>;                  // only from the factory's workers (agent of the same name)
+    pub fn work(&self) -> Vec<&ThreadRow>;                       // open threads one of its workers is on
+    pub fn workers(&self) -> Vec<(&axel_factory::Worker, Option<&DashAgentRow>)>;
+}
+pub fn run(events: Receiver<FloorEvent>, floor: Floor, on_focus: &dyn Fn(&str)) -> Result<()>;
+pub fn wait_for_focus(current: &dyn Fn() -> Option<String>, skip: Option<&str>) -> Result<Option<String>>;
+pub mod producers { pub fn watch_store(open: OpenStore, events: Sender<FloorEvent>) -> JoinHandle<()>;
+                    pub fn watch_factory(root: PathBuf, events: Sender<FloorEvent>) -> JoinHandle<()>; }
+pub mod blueprint { pub fn lines(factory, blueprint, width, active: &[StageId]) -> Vec<Line<'static>>; pub fn plain(&Line) -> String; pub fn fit(&str, usize) -> String; }
+// axel-tui root
+pub fn run_stream_following(store, owner_pk, current: &dyn Fn() -> Option<String>) -> Result<()>;
+pub fn run_compose_following(deps: Deps, current: &dyn Fn() -> Option<String>, on_question: &dyn Fn(&str)) -> Result<()>;
+```
+
+`axel factory open [PATH]`: inside Rex a new window labelled `floor · <dir>`
+running the hidden `axel factory floor PATH --focus FILE`, split right with
+`axel factory follow messages --focus FILE` (the left keeps all but 48
+columns), and that split below with `axel factory follow composer --focus
+FILE` (the conversation keeps 78 %). The focus file is
+`AXEL_HOME/floor/<dir>-<16 hex>/focus`, a thread id of at most 256 bytes of
+`[A-Za-z0-9_-]`, written to `focus.new` then renamed; anything else reads as
+no focus. Outside Rex, `open` runs the floor in the terminal.
