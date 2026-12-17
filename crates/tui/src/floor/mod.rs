@@ -58,7 +58,7 @@ pub enum Row {
 
 /// Whether a thread has something happening: an agent working, or one
 /// blocked on the owner. Idle, done and failed sessions are quiet.
-fn is_active(state: crate::model::StatusState) -> bool {
+pub(super) fn is_active(state: crate::model::StatusState) -> bool {
     use crate::model::StatusState;
     match state {
         StatusState::Working | StatusState::Blocked => true,

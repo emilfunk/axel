@@ -230,3 +230,25 @@ fn view_spark(series: &[u64]) -> String {
     super::view::spark(series)
 }
 
+
+#[test]
+fn quiet_things_are_dim_and_live_things_are_not() {
+    let floor = loaded_floor();
+    let mut terminal = Terminal::new(TestBackend::new(110, 60)).unwrap();
+    terminal.draw(|f| render(f, &floor, 0)).unwrap();
+    let buffer = terminal.backend().buffer().clone();
+    let find = |needle: &str| {
+        (0..60u16).find_map(|y| {
+            let row: String = (0..110u16).map(|x| buffer[(x, y)].symbol().to_string()).collect();
+            row.find(needle).map(|byte| (row[..byte].chars().count() as u16, y))
+        })
+    };
+    let dim_at = |(x, y): (u16, u16)| buffer[(x, y)].modifier.contains(ratatui::style::Modifier::DIM);
+    let start = find("▶ start").expect("the blueprint is drawn");
+    assert!(dim_at(start), "a blueprint with no run is dim");
+    let elsewhere = find("foreman").expect("the foreman row");
+    assert!(dim_at(elsewhere), "a worker busy elsewhere is dim");
+    let working = find("task-worker").expect("the working worker");
+    assert!(!dim_at(working), "a working worker is bright");
+}
+

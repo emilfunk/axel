@@ -2469,10 +2469,6 @@
 "{subject}: Axel cannot restrict egress":
   zh-Hans: "{subject}：Axel 无法限制出站网络访问"
 # The floor (`axel factory open`): floor 车间.
-"1 thread":
-  zh-Hans: "1 个话题"
-"{n} threads":
-  zh-Hans: "{n} 个话题"
 "BLUEPRINT":
   zh-Hans: "蓝图"
 "NEEDS YOU":
@@ -2501,8 +2497,6 @@
   zh-Hans: "还没有同名的智能体"
 "no factory directory at {path}":
   zh-Hans: "{path} 处没有工厂目录"
-"nothing waits on you":
-  zh-Hans: "没有等你处理的事"
 "the factory has errors: run axel factory check":
   zh-Hans: "工厂有错误：请运行 axel factory check"
 "{n} errors: showing the last good version":
@@ -2517,11 +2511,15 @@
   zh-Hans: "领班提议后续工作"
 "the foreman dispatches follow-ups":
   zh-Hans: "领班直接派发后续工作"
-"nobody is working in this factory's repositories":
-  zh-Hans: "这个工厂的仓库里现在没有人在工作"
 "{n} quiet":
   zh-Hans: "{n} 个闲置"
 "+{n} more":
   zh-Hans: "另有 {n} 个"
 "elsewhere":
   zh-Hans: "在别处"
+"{n} working":
+  zh-Hans: "{n} 个在工作"
+"all quiet":
+  zh-Hans: "一切安静"
+"no run in progress":
+  zh-Hans: "没有进行中的运行"
