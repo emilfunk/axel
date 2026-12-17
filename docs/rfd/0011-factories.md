@@ -293,7 +293,16 @@ x-axel:
 # worker.md frontmatter            # a blueprint stage                # automation.md frontmatter
 x-axel:                            x-axel:                            x-axel:
   mode: <an Axel runtime mode>       visitsMax: 5                       budgetUsd: 5
+                                     next: owner
 ```
+
+`next` says who picks a stage's outgoing edge when it has more than one:
+`agent` (the scope's worker, through `stage_transition`) or `owner` (a
+question listing the declared edges, with the worker's recommendation and
+reason). It is a closed enum, `NextChooser { Agent, Owner }`. The blueprint
+root's `x-axel.next` sets the default for every stage (default `agent`); a
+stage's own value wins; a project may override either (D6). An unconditional
+edge needs no choice and ignores `next`.
 
 Defaults are the values shown. Hard ceilings are `axel-swarm`'s (`STARTS_MAX`
 256, `TASKS_MAX` 128). A spend allowance has no default anywhere: a run or an
@@ -401,7 +410,7 @@ anything, and a worker's chat message never moves a run.
 | Is the stage's work done, with what outputs | the stage's worker | a report exists; every gate has a verdict |
 | Does a conditional gate open | the stage's worker | verdict present for each declared gate |
 | A gate's answer | **the owner only** | signer resolves to the owner principal, never an agent |
-| Which outgoing edge | the scope's worker | target is a declared `to` of that stage; limits remain |
+| Which outgoing edge | the scope's worker, or the owner where the stage sets `next: owner` | target is a declared `to` of that stage; an owner choice is accepted only from the owner principal; limits remain |
 | Unconditional edge (`to: name`) | nobody | followed by code, no model turn |
 | Forcing a transition, retry, cancel | **the owner only** | typed owner command |
 
@@ -622,13 +631,12 @@ matrix moves with it, and this RFD is marked adopted.
 
 ## Decisions for the owner
 
-Rulings given on 2026-12-17 are marked **ruled**; the rest are still
-recommendations that the sketch assumes. D2 must be ruled before phase 3.
+All six were ruled by the owner on 2026-12-17.
 
 | | Decision | Status |
 |---|---|---|
 | D1 | Does a factory generate a team, or become a concept beside teams? | **Ruled: generate a team.** The team stays the runtime object; the factory is its source. |
-| D2 | May a model choose transitions when confined to declared edges and checked by code? | Open. Recommended: yes. It is the only reading of the spec that keeps the controller deterministic. |
+| D2 | May a model choose transitions when confined to declared edges and checked by code? | **Ruled: configurable per stage.** `x-axel.next: agent | owner`, defaulting to `agent` at the blueprint root; either way only declared edges are accepted. See "`x-axel`". |
 | D3 | Profile names for workers | **Ruled: shared agents.** A worker maps to the profile of its name (`@foreman`), shared across factories; per-factory settings come from the thread's factory at launch. See "Apply". |
 | D4 | Two inputs: `x-axel` in the tree for portable policy, a local bindings file for machine facts | **Ruled with the layout:** bindings live in the factory's gitignored `local/`, and repository paths are fixed by `repos/`. See "On disk". |
 | D5 | Trees that declare `schemaVersion: v1alpha1` | **Ruled: accept.** Read as an alias through the five measured renames only (see "What we learned"), each reported as a note; anything else in a `v1alpha1` tree is an Error. |
