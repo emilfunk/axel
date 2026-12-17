@@ -1230,7 +1230,7 @@ pub enum DiagnosticCode { … }                          // ALL; each with a fix
 pub struct EffectiveFactory { name, handle, description, source_version: SourceVersion, digest: Digest,
     repositories: Vec<Repository>, workers: Vec<Worker> /* sorted by name */, foreman: WorkerId,
     blueprint: Option<Blueprint>, automations: Vec<Automation>, runners, shared_skills, scorers,
-    benchmark_suites, webhooks: Vec<String>, limits: FactoryLimits }
+    benchmark_suites, webhooks: Vec<String>, limits: FactoryLimits, autonomy: Autonomy /* Propose | Dispatch */ }
 pub struct Worker { name, role: WorkerRole, description, harness: Harness, runner: Option<String>,
     secrets, mcp_servers, required_repos, skills: Vec<String>, mode: Option<Mode>, prompt: String }
 pub struct Harness { kind: Option<String> /* None: runtime default */, model, reasoning_level, secret: Option<String> }
@@ -1254,8 +1254,9 @@ renames, each a `warp_alpha_rename` note: upper-case `workerRole` lowered;
 under `x-warp`; scorer `selfImprovement` moved under `x-warp`; a missing scorer
 `name` taken from its directory; auth source `managedSecret` read as `secret`.
 
-`x-axel` is strict: `factory.yaml` `{ handle, limits: { workersActiveMax,
-startsMax, stageVisitsMax, transitionsMax, deadlineMinutes } }`, a worker
+`x-axel` is strict: `factory.yaml` `{ handle, autonomy: propose | dispatch
+(default propose), limits: { workersActiveMax, startsMax, stageVisitsMax,
+transitionsMax, deadlineMinutes } }`, a worker
 `{ mode }`, the blueprint `{ next }`, a stage `{ visitsMax, next }`, an
 automation `{ budgetUsd }`.
 

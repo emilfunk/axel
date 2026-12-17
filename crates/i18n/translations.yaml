@@ -2513,3 +2513,7 @@
   zh-Hans: "{n} 项等你处理"
 "↑↓ select · enter show in the conversation panes · q quit":
   zh-Hans: "↑↓ 选择 · Enter 在对话窗格中显示 · q 退出"
+"the foreman proposes follow-ups":
+  zh-Hans: "领班提议后续工作"
+"the foreman dispatches follow-ups":
+  zh-Hans: "领班直接派发后续工作"

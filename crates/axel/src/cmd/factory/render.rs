@@ -5,7 +5,7 @@
 use std::fmt::Write as _;
 use std::path::Path;
 
-use axel_factory::{Blueprint, DiagnosticCode, EffectiveFactory, Loaded, Severity, SourceVersion, Trigger, WorkerRole};
+use axel_factory::{Autonomy, Blueprint, DiagnosticCode, EffectiveFactory, Loaded, Severity, SourceVersion, Trigger, WorkerRole};
 use axel_i18n::t;
 use console::Style;
 use axel_tui::floor::blueprint::fit;
@@ -97,6 +97,10 @@ fn header(out: &mut String, factory: &EffectiveFactory, paint: &Paint) {
         factory.handle.clone(),
         t!("spec {version}", version = version).to_string(),
         t!("digest {digest}", digest = factory.digest.short()).to_string(),
+        match factory.autonomy {
+            Autonomy::Propose => t!("the foreman proposes follow-ups").to_string(),
+            Autonomy::Dispatch => t!("the foreman dispatches follow-ups").to_string(),
+        },
     ];
     line(out, &format!("  {}", paint.dim(&facts.join(" · "))));
     let stages = factory.blueprint.as_ref().map_or(0, |b| b.stages.len());
