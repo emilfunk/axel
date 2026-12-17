@@ -2,10 +2,11 @@
 //! fed by [`FloorEvent`]s from background producers and by keys; it answers
 //! with [`FloorAction`]s. Drawing is in `view`, the loop in `run`.
 //!
-//! What it shows before the blueprint runner exists: what waits on the owner
-//! (questions and permissions from the factory's workers), the threads its
-//! workers are on, each worker's live state, and the blueprint. A worker is
-//! the agent of its name (RFD 0011, D3).
+//! What it shows before the blueprint runner exists: the open threads that
+//! work in the factory's repositories, what waits on the owner in them, each
+//! worker's live state, and the blueprint. A worker is the agent of its name
+//! (RFD 0011, D3); since agents are shared across factories, a thread belongs
+//! to the factory by its repositories, never by who is on it.
 
 pub mod blueprint;
 pub mod producers;
@@ -19,6 +20,10 @@ use axel_factory::{EffectiveFactory, Loaded, Severity};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::model::{DashAgentRow, DashboardData, RequestRow, ThreadRow};
+
+/// Work rows drawn, so the workers and the blueprint stay on screen; the rest
+/// is counted ("+N more").
+pub const WORK_ROWS_MAX: usize = 12;
 
 pub use run::{run, wait_for_focus};
 pub use view::render;
@@ -49,6 +54,27 @@ pub enum Row {
     Request(String),
     Work(String),
     Worker(String),
+}
+
+/// Whether a thread has something happening: an agent working, or one
+/// blocked on the owner. Idle, done and failed sessions are quiet.
+fn is_active(state: crate::model::StatusState) -> bool {
+    use crate::model::StatusState;
+    match state {
+        StatusState::Working | StatusState::Blocked => true,
+        StatusState::Idle | StatusState::Done | StatusState::Error => false,
+    }
+}
+
+/// Where a worker's agent is now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Presence<'a> {
+    /// No agent has the worker's name yet.
+    NoAgent,
+    /// Its latest session is on a thread of another factory, or of none.
+    Elsewhere,
+    /// Its latest session is on one of this factory's threads.
+    Here(&'a DashAgentRow),
 }
 
 /// The diagnostics of the last load, counted.
@@ -97,32 +123,57 @@ impl Floor {
         self.selected = self.selected.min(rows.saturating_sub(1));
     }
 
-    /// The factory's worker names; empty until a factory has loaded.
-    fn worker_names(&self) -> BTreeSet<&str> {
-        self.factory.iter().flat_map(|f| f.workers.iter().map(|w| w.name.as_str())).collect()
-    }
-
-    /// Questions and permissions waiting on the owner, from the factory's workers.
-    pub fn requests(&self) -> Vec<&RequestRow> {
-        let names = self.worker_names();
-        self.store.requests.iter().filter(|r| names.contains(r.agent_name.as_str())).collect()
-    }
-
-    /// Open threads that one of the factory's workers is on.
-    pub fn work(&self) -> Vec<&ThreadRow> {
-        let names = self.worker_names();
-        self.store.threads.iter().filter(|t| t.agents.iter().any(|(n, _)| names.contains(n.as_str()))).collect()
-    }
-
-    /// Each worker, in the factory's order, with its agent when one exists.
-    pub fn workers(&self) -> Vec<(&axel_factory::Worker, Option<&DashAgentRow>)> {
+    /// The factory's repositories as the suffix of a repository key
+    /// (`host/owner/name`): `/owner/name`, lower case.
+    fn repo_suffixes(&self) -> Vec<String> {
         let Some(factory) = &self.factory else { return Vec::new() };
-        factory.workers.iter().map(|w| (w, self.store.agents.iter().find(|a| a.name == w.name))).collect()
+        factory.repositories.iter().map(|r| format!("/{}/{}", r.owner, r.name).to_ascii_lowercase()).collect()
+    }
+
+    /// Every thread, open or settled, that works in one of the factory's repositories.
+    fn factory_threads(&self) -> BTreeSet<&str> {
+        let suffixes = self.repo_suffixes();
+        let ours = |t: &&ThreadRow| t.repo_keys.iter().any(|k| suffixes.iter().any(|s| k.to_ascii_lowercase().ends_with(s.as_str())));
+        self.store.threads.iter().filter(ours).map(|t| t.id.as_str()).collect()
+    }
+
+    /// Questions and permissions waiting on the owner in the factory's threads.
+    pub fn requests(&self) -> Vec<&RequestRow> {
+        let threads = self.factory_threads();
+        self.store.requests.iter().filter(|r| r.thread_id.as_deref().is_some_and(|t| threads.contains(t))).collect()
+    }
+
+    /// The factory's open threads where something is happening (an agent
+    /// working, or blocked on the owner), most urgent first.
+    pub fn work(&self) -> Vec<&ThreadRow> {
+        self.open_threads().into_iter().filter(|t| is_active(t.state)).collect()
+    }
+
+    /// The factory's other open threads: nobody is working on them.
+    pub fn quiet(&self) -> usize {
+        self.open_threads().into_iter().filter(|t| !is_active(t.state)).count()
+    }
+
+    fn open_threads(&self) -> Vec<&ThreadRow> {
+        let threads = self.factory_threads();
+        self.store.threads.iter().filter(|t| !t.settled && threads.contains(t.id.as_str())).collect()
+    }
+
+    /// Each worker, in the factory's order, with where its agent is.
+    pub fn workers(&self) -> Vec<(&axel_factory::Worker, Presence<'_>)> {
+        let Some(factory) = &self.factory else { return Vec::new() };
+        let threads = self.factory_threads();
+        let presence = |name: &str| match self.store.agents.iter().find(|a| a.name == name) {
+            None => Presence::NoAgent,
+            Some(agent) if agent.thread_id.as_deref().is_some_and(|t| threads.contains(t)) => Presence::Here(agent),
+            Some(_) => Presence::Elsewhere,
+        };
+        factory.workers.iter().map(|w| (w, presence(&w.name))).collect()
     }
 
     pub fn rows(&self) -> Vec<Row> {
         let mut rows: Vec<Row> = self.requests().iter().map(|r| Row::Request(r.id.clone())).collect();
-        rows.extend(self.work().iter().map(|t| Row::Work(t.id.clone())));
+        rows.extend(self.work().iter().take(WORK_ROWS_MAX).map(|t| Row::Work(t.id.clone())));
         rows.extend(self.workers().iter().map(|(w, _)| Row::Worker(w.name.clone())));
         rows
     }
@@ -136,7 +187,10 @@ impl Floor {
         match row {
             Row::Request(id) => self.store.requests.iter().find(|r| &r.id == id)?.thread_id.clone(),
             Row::Work(id) => Some(id.clone()),
-            Row::Worker(name) => self.store.agents.iter().find(|a| &a.name == name)?.thread_id.clone(),
+            Row::Worker(name) => match self.workers().into_iter().find(|(w, _)| &w.name == name)?.1 {
+                Presence::Here(agent) => agent.thread_id.clone(),
+                Presence::NoAgent | Presence::Elsewhere => None,
+            },
         }
     }
 

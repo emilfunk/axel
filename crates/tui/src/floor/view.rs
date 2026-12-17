@@ -9,7 +9,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
 use super::blueprint::{self, bold, dim, fit, gate, good, worker};
-use super::{Floor, Row};
+use super::{Floor, Presence, Row};
 use crate::model::{RequestKind, StatusState};
 use crate::theme;
 
@@ -92,8 +92,17 @@ fn rows(lines: &mut Vec<Line<'static>>, floor: &Floor, tick: u64, width: usize) 
     }
     lines.push(Line::default());
     let work = floor.work();
-    lines.push(Line::from(Span::styled(format!("{}  {}", t!("WORK"), work.len()), bold())));
-    for thread in work {
+    let mut heading = vec![Span::styled(format!("{}  {}", t!("WORK"), work.len()), bold())];
+    let quiet = floor.quiet();
+    if quiet > 0 {
+        heading.push(Span::styled(format!("   {}", t!("{n} quiet", n = quiet)), dim()));
+    }
+    lines.push(Line::from(heading));
+    let hidden = work.len().saturating_sub(super::WORK_ROWS_MAX);
+    if work.is_empty() {
+        lines.push(Line::from(Span::styled(format!("  {}", t!("nobody is working in this factory's repositories")), dim())));
+    }
+    for thread in work.into_iter().take(super::WORK_ROWS_MAX) {
         let row = Row::Work(thread.id.clone());
         let names: Vec<String> = thread.agents.iter().map(|(n, _)| n.clone()).collect();
         let spans = vec![
@@ -103,6 +112,9 @@ fn rows(lines: &mut Vec<Line<'static>>, floor: &Floor, tick: u64, width: usize) 
             Span::styled(format!("  {}", names.join(", ")), worker()),
         ];
         lines.push(Line::from(spans).style(style_of(&row)));
+    }
+    if hidden > 0 {
+        lines.push(Line::from(Span::styled(format!("  {}", t!("+{n} more", n = hidden)), dim())));
     }
     lines.push(Line::default());
     workers(lines, floor, tick, width, &mark, &style_of);
@@ -124,8 +136,9 @@ fn workers(
         let star = if spec.role == axel_factory::WorkerRole::Foreman { "★ " } else { "  " };
         let mut spans = vec![Span::raw(mark(row.clone())), Span::styled(star, gate()), Span::styled(format!("{:<name_width$}  ", spec.name), worker())];
         match agent {
-            None => spans.push(Span::styled(t!("no agent of this name yet").to_string(), dim())),
-            Some(agent) => {
+            Presence::NoAgent => spans.push(Span::styled(t!("no agent of this name yet").to_string(), dim())),
+            Presence::Elsewhere => spans.push(Span::styled(format!("· {}", t!("elsewhere")), dim())),
+            Presence::Here(agent) => {
                 spans.push(state_icon(agent.state, tick));
                 spans.push(Span::styled(format!("{:<8}", agent.state.as_str()), Style::default().fg(theme::state_color(agent.state))));
                 let title = agent.thread_title.clone().unwrap_or_default();

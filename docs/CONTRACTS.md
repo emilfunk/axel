@@ -1280,9 +1280,11 @@ impl Floor {
     pub fn new(root: PathBuf, focus: Option<String>) -> Floor;
     pub fn apply(&mut self, event: FloorEvent);                  // keeps the last factory that loaded without error
     pub fn handle_key(&mut self, key: KeyEvent) -> FloorAction;  // ↑↓/jk select, Enter focus, q/Esc/Ctrl+C quit
-    pub fn requests(&self) -> Vec<&RequestRow>;                  // only from the factory's workers (agent of the same name)
-    pub fn work(&self) -> Vec<&ThreadRow>;                       // open threads one of its workers is on
-    pub fn workers(&self) -> Vec<(&axel_factory::Worker, Option<&DashAgentRow>)>;
+    // A thread is the factory's when a project's repo key ends in /owner/name of one of its repositories.
+    pub fn requests(&self) -> Vec<&RequestRow>;                  // pending, on the factory's threads
+    pub fn work(&self) -> Vec<&ThreadRow>;                       // its open threads that are working or blocked
+    pub fn quiet(&self) -> usize;                                // its other open threads, counted
+    pub fn workers(&self) -> Vec<(&axel_factory::Worker, Presence)>;  // NoAgent | Elsewhere | Here(&DashAgentRow)
 }
 pub fn run(events: Receiver<FloorEvent>, floor: Floor, on_focus: &dyn Fn(&str)) -> Result<()>;
 pub fn wait_for_focus(current: &dyn Fn() -> Option<String>, skip: Option<&str>) -> Result<Option<String>>;

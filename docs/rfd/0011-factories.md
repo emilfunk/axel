@@ -612,10 +612,12 @@ polls keys for one 50 ms frame; it never waits on the store or the disk.
 Spinners advance with the frame. The state is a pure reducer, tested with
 scripted events.
 
-Sections, in step 1: what waits on the owner (questions and permissions from
-the factory's workers), the threads its workers are on, each worker with a
-live spinner, state, thread and spend spark (a worker is the agent of its
-name, D3), and the blueprint. Later steps add the work queue (below), runs
+Sections, in step 1: what waits on the owner in the factory's threads, the
+threads where an agent is working or blocked (quiet ones counted), each
+worker with a live spinner, state, thread and spend spark, or "elsewhere"
+when its agent is busy on another factory's thread, and the blueprint. A
+thread is the factory's by its repositories: a worker is a shared agent
+(D3), so who is on a thread says nothing about which factory it serves. Later steps add the work queue (below), runs
 with progress against their allowance, and "ready to review" (branches and
 PRs whose run passed its own review stage; `d` opens the existing diff
 reader, ADR 0010). Answering a gate in place sends the same signed owner
@@ -847,6 +849,13 @@ nothing is spelled twice; settled in `CONTRACTS.md` in phase 2.
   stop and revisit ADR 0013 instead of forking it.
 
 ## What we learned
+
+- 2026-12-17 (floor, opus): The first floor took a thread to be the
+  factory's when one of its workers was on it. With shared agents that
+  matched all 69 of the owner's open threads. Threads now belong by
+  repository, and only the ones with an agent working or blocked are listed;
+  on the owner's store that is the handful of live machine-trading and luthor
+  threads out of about 25 open ones.
 
 - 2026-12-17 (floor step 1, opus): The floor reuses the conversation and
   composer panes rather than drawing its own chat. Restarting them as child

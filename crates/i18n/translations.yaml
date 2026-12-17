@@ -2517,3 +2517,11 @@
   zh-Hans: "领班提议后续工作"
 "the foreman dispatches follow-ups":
   zh-Hans: "领班直接派发后续工作"
+"nobody is working in this factory's repositories":
+  zh-Hans: "这个工厂的仓库里现在没有人在工作"
+"{n} quiet":
+  zh-Hans: "{n} 个闲置"
+"+{n} more":
+  zh-Hans: "另有 {n} 个"
+"elsewhere":
+  zh-Hans: "在别处"

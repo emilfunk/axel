@@ -44,21 +44,31 @@ fn request(id: &str, from: &str, thread: &str) -> RequestRow {
     }
 }
 
-fn thread(id: &str, agents: &[&str], state: StatusState) -> ThreadRow {
+/// A thread in `repo` (`owner/name`), with these agents on it.
+fn thread(id: &str, repo: &str, agents: &[&str], state: StatusState) -> ThreadRow {
     ThreadRow {
         id: id.into(),
         title: format!("title of {id}"),
         state,
         agents: agents.iter().map(|a| (a.to_string(), None)).collect(),
+        repo_keys: vec![format!("github.com/{repo}")],
         ..ThreadRow::default()
     }
 }
 
 fn store_event() -> FloorEvent {
     FloorEvent::Store(Box::new(DashboardData {
-        threads: vec![thread("t-work", &["task-worker"], StatusState::Working), thread("t-other", &["stranger"], StatusState::Idle)],
-        agents: vec![agent("foreman", StatusState::Idle, Some("t-work")), agent("task-worker", StatusState::Working, Some("t-work"))],
-        requests: vec![request("r1", "task-worker", "t-work"), request("r2", "stranger", "t-other")],
+        threads: vec![
+            thread("t-work", "Acme/API-Service", &["task-worker"], StatusState::Working),
+            // The same shared agent, on another factory's repository.
+            thread("t-other", "lgalabru/luthor", &["foreman", "task-worker"], StatusState::Working),
+            ThreadRow { settled: true, ..thread("t-done", "acme/api-service", &["task-worker"], StatusState::Done) },
+        ],
+        agents: vec![
+            agent("foreman", StatusState::Working, Some("t-other")),
+            agent("task-worker", StatusState::Working, Some("t-work")),
+        ],
+        requests: vec![request("r1", "task-worker", "t-work"), request("r2", "task-worker", "t-other")],
         ..DashboardData::default()
     }))
 }
@@ -75,14 +85,51 @@ fn loaded_floor() -> Floor {
 }
 
 #[test]
-fn only_the_factory_s_workers_count() {
+fn threads_belong_to_the_factory_by_repository_not_by_agent() {
     let floor = loaded_floor();
     let requests: Vec<&str> = floor.requests().iter().map(|r| r.id.as_str()).collect();
-    assert_eq!(requests, ["r1"], "a stranger's question is not the factory's");
+    assert_eq!(requests, ["r1"], "the same worker's question on another repository is not this factory's");
     let work: Vec<&str> = floor.work().iter().map(|t| t.id.as_str()).collect();
-    assert_eq!(work, ["t-work"]);
-    let workers: Vec<(&str, bool)> = floor.workers().iter().map(|(w, a)| (w.name.as_str(), a.is_some())).collect();
-    assert_eq!(workers, [("foreman", true), ("researcher", false), ("task-worker", true)]);
+    assert_eq!(work, ["t-work"], "another repository and a settled thread are left out; case does not matter");
+    let workers: Vec<(&str, &str)> = floor
+        .workers()
+        .iter()
+        .map(|(w, p)| {
+            let place = match p {
+                Presence::NoAgent => "none",
+                Presence::Elsewhere => "elsewhere",
+                Presence::Here(_) => "here",
+            };
+            (w.name.as_str(), place)
+        })
+        .collect();
+    assert_eq!(workers, [("foreman", "elsewhere"), ("researcher", "none"), ("task-worker", "here")]);
+}
+
+#[test]
+fn quiet_threads_are_counted_not_listed() {
+    let mut floor = loaded_floor();
+    let threads = vec![
+        thread("t-live", "acme/api-service", &[], StatusState::Blocked),
+        thread("t-idle", "acme/api-service", &[], StatusState::Idle),
+        thread("t-failed", "acme/api-service", &[], StatusState::Error),
+    ];
+    floor.apply(FloorEvent::Store(Box::new(DashboardData { threads, ..DashboardData::default() })));
+    let work: Vec<&str> = floor.work().iter().map(|t| t.id.as_str()).collect();
+    assert_eq!(work, ["t-live"]);
+    assert_eq!(floor.quiet(), 2);
+}
+
+#[test]
+fn work_rows_are_capped_and_the_rest_counted() {
+    let mut floor = loaded_floor();
+    let many: Vec<ThreadRow> =
+        (0..WORK_ROWS_MAX + 5).map(|i| thread(&format!("t{i}"), "acme/api-service", &[], StatusState::Working)).collect();
+    floor.apply(FloorEvent::Store(Box::new(DashboardData { threads: many, ..DashboardData::default() })));
+    assert_eq!(floor.work().len(), WORK_ROWS_MAX + 5);
+    let work_rows = floor.rows().iter().filter(|r| matches!(r, Row::Work(_))).count();
+    assert_eq!(work_rows, WORK_ROWS_MAX);
+    assert!(screen(&floor, 0, 100, 60).contains("+5"), "the hidden ones are counted");
 }
 
 #[test]
@@ -106,9 +153,8 @@ fn enter_focuses_the_selected_row_s_thread() {
     assert_eq!(floor.handle_key(key(KeyCode::Enter)), FloorAction::Focus("t-work".into()), "the question's thread");
     floor.handle_key(key(KeyCode::Down));
     floor.handle_key(key(KeyCode::Down));
-    floor.handle_key(key(KeyCode::Down));
-    assert_eq!(floor.selected(), Some(Row::Worker("researcher".into())));
-    assert_eq!(floor.handle_key(key(KeyCode::Enter)), FloorAction::Nothing, "a worker with no agent has no thread");
+    assert_eq!(floor.selected(), Some(Row::Worker("foreman".into())));
+    assert_eq!(floor.handle_key(key(KeyCode::Enter)), FloorAction::Nothing, "a worker busy elsewhere has no thread here");
     assert_eq!(floor.focus.as_deref(), Some("t-work"), "the focus stays");
 }
 
@@ -167,6 +213,7 @@ fn the_screen_shows_the_sections_and_a_spinning_worker() {
     assert!(first.contains("◆ warp-default-blueprint"), "{first}");
     assert!(first.contains("@task-worker"), "{first}");
     assert!(first.contains("★ foreman"), "{first}");
+    assert!(!first.contains("t-other"), "another repository's thread is not drawn: {first}");
     assert!(first.contains("▶ start"), "the blueprint is drawn: {first}");
     let later = screen(&floor, 1, 110, 60);
     assert_ne!(first, later, "a working agent's spinner moves with the tick");

@@ -1418,8 +1418,11 @@ it and switch in place. Outside Rex, the floor alone.
 The floor is surfpool's pattern: producer threads send `FloorEvent`s on a
 channel (the store read every 500 ms through the dashboard's loader; the
 factory loaded every second and sent when it changed), and the loop drains at
-most 64 a frame, draws, and polls keys for one 50 ms frame. It shows what
-waits on the owner from the factory's workers, the threads they are on, each
-worker's live state with a spinner and spend spark, and the blueprint. An
+most 64 a frame, draws, and polls keys for one 50 ms frame. A thread is the
+factory's when it works in one of the factory's repositories (agents are
+shared, so who is on a thread says nothing). It shows what waits on the owner
+in those threads, the ones where an agent is working or blocked (the quiet
+ones counted), each worker's live state, or "elsewhere" when its agent is on
+another factory's thread, and the blueprint. An
 edit that breaks the tree keeps the last good factory on screen with its error
 count. The work queue and run progress come with the runner.
