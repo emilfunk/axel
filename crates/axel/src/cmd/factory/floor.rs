@@ -110,7 +110,19 @@ pub fn run_floor(root: &Path, focus: &Path) -> Result<()> {
         Ok((ctx.store, owner))
     });
     producers::watch_store(open, sender.clone());
-    producers::watch_factory(root.to_path_buf(), sender);
+    producers::watch_factory(root.to_path_buf(), sender.clone());
+    // The ledger follows the factory as it is now; a factory that does not
+    // load leaves the floor without asks, and says why.
+    let line = match open_line(root) {
+        Ok((ledger, path)) => {
+            producers::watch_line(path, sender);
+            Some(std::cell::RefCell::new(ledger))
+        }
+        Err(error) => {
+            let _ = sender.send(axel_tui::floor::FloorEvent::Failed(format!("{error:#}"))); // the floor runs on
+            None
+        }
+    };
     let floor = Floor::new(root.to_path_buf(), read_focus(focus));
     let on_focus = |thread: &str| {
         if let Err(error) = write_focus(focus, thread) {
@@ -118,21 +130,57 @@ pub fn run_floor(root: &Path, focus: &Path) -> Result<()> {
             eprintln!("axel: {error:#}");
         }
     };
-    let on_ask = |repo: &str, text: &str| start_ask(root, repo, text);
-    axel_tui::floor::run(events, floor, &FloorHost { focus: &on_focus, ask: &on_ask })
+    let ledger = || line.as_ref().context(t!("the factory's ledger is not open"));
+    let on_ask = |repo: &str, text: &str| start_ask(root, &mut ledger()?.borrow_mut(), repo, text);
+    let on_owner = |command: &axel_line::Command| -> Result<()> {
+        let request = format!("floor-{}-{}", now_ms(), std::process::id());
+        ledger()?.borrow_mut().execute(&request, &axel_line::Actor::Owner, command, now_ms())?;
+        Ok(())
+    };
+    axel_tui::floor::run(events, floor, &FloorHost { focus: &on_focus, ask: &on_ask, owner: &on_owner })
+}
+
+/// Opens the factory's ledger, recording the factory as it is now: its
+/// handle, its foreman's key, its repositories and stages.
+fn open_line(root: &Path) -> Result<(axel_line::Ledger, PathBuf)> {
+    let factory = axel_factory::load(root).factory.context(t!("the factory has errors: run axel factory check"))?;
+    let ctx = Ctx::open()?;
+    let foreman_name = &factory.worker(factory.foreman).name;
+    let foreman = ctx
+        .store
+        .agent_by_name(foreman_name)?
+        .with_context(|| t!("no agent named {name}: create it with axel agent new", name = foreman_name).to_string())?;
+    let config = axel_line::Config {
+        factory: factory.handle.clone(),
+        foreman: foreman.pubkey,
+        repositories: factory.repositories.iter().map(|r| r.key()).collect(),
+        stages: factory.blueprint.iter().flat_map(|b| b.stages.iter().map(|s| s.name.clone())).collect(),
+    };
+    let path = axel_line::ledger_path(&crate::paths::home(), &factory.handle);
+    Ok((axel_line::Ledger::open(&path, &config)?, path))
+}
+
+fn now_ms() -> i64 {
+    // A clock before 1970 is a broken machine; the ledger then records 0.
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
 }
 
 /// A new ask from the floor: a thread in the repository's local checkout,
-/// handed to the factory's foreman with what to follow. The thread's id.
-fn start_ask(root: &Path, repo: &str, text: &str) -> Result<String> {
+/// recorded in the ledger, then handed to the factory's foreman with what to
+/// follow. The thread's id.
+fn start_ask(root: &Path, ledger: &mut axel_line::Ledger, repo: &str, text: &str) -> Result<String> {
     assert!(!text.trim().is_empty(), "the floor sends only an ask with text");
     let loaded = axel_factory::load(root);
     let factory = loaded.factory.context(t!("the factory has errors: run axel factory check"))?;
     let ctx = Ctx::open()?;
     let checkout = checkout_of(&ctx, repo)?;
     let thread = crate::cmd::thread::record_thread(&ctx, text, &[checkout])?;
+    let create = axel_line::Command::Create { text: text.to_string(), repo: repo.to_string(), thread: Some(thread.id.clone()) };
+    // Keyed by the new thread, so a retry of this ask cannot record it twice.
+    let receipt = ledger.execute(&format!("ask-{}", thread.id), &axel_line::Actor::Owner, &create, now_ms())?;
+    let axel_line::Receipt::Created(ask) = receipt else { unreachable!("a create is answered with its new ask") };
     let foreman = &factory.worker(factory.foreman).name;
-    ui::summon(&ctx, &thread.id, foreman, &kickoff(&factory.name, root, text), &[])?;
+    ui::summon(&ctx, &thread.id, foreman, &kickoff(&factory.name, &factory.handle, root, ask, text), &[])?;
     Ok(thread.id)
 }
 
@@ -151,13 +199,18 @@ fn checkout_of(ctx: &Ctx, repo: &str) -> Result<PathBuf> {
 }
 
 /// The foreman's first message. Read by a model, so English, not translated.
-fn kickoff(factory: &str, root: &Path, ask: &str) -> String {
+fn kickoff(factory: &str, handle: &str, root: &Path, ask: axel_line::AskId, text: &str) -> String {
+    let number = ask.0;
     format!(
-        "New ask from the owner:\n\n{ask}\n\nRun it through the {factory} factory at {root}. Read its factory.yaml, \
-         stages/ and skills/, then follow the blueprint from its start. Route each stage to the worker it names, pass \
-         each stage's declared inputs, and stop at every gate for the owner's answer. Begin every message you hand a \
-         worker with the line `stage: <stage name>`, exactly: the floor reads it to show where the work is. You are the foreman: you route \
-         and report, you do not do the stages' work yourself.",
+        "New ask from the owner, ask {ask} in the {factory} factory's ledger:\n\n{text}\n\n\
+         Run it through the factory at {root}. Read its factory.yaml, stages/ and skills/, then follow the blueprint \
+         from its start. Route each stage to the worker it names, pass each stage's declared inputs, and stop at every \
+         gate for the owner's answer. Begin every message you hand a worker with the line `stage: <stage name>`.\n\n\
+         Keep the ledger true at every step with ask_update (factory: \"{handle}\", ask: {number}): action stage when \
+         you hand a stage to a worker, wait when it waits on the owner, finish when it is done (note: what was \
+         delivered). The owner closes it. When the owner asks about any request, answer from ask_list, never from \
+         memory: every session of the foreman shares that ledger. You are the foreman: you route and report, you do \
+         not do the stages' work yourself.",
         root = root.display()
     )
 }
@@ -192,11 +245,13 @@ mod tests {
 
     #[test]
     fn the_kickoff_names_the_ask_the_factory_and_the_foreman_s_role() {
-        let text = kickoff("Machine Trading", Path::new("/f/mt"), "add a quote cache");
+        let text = kickoff("Machine Trading", "machine-trading", Path::new("/f/mt"), axel_line::AskId(7), "add a quote cache");
         assert!(text.contains("add a quote cache"));
-        assert!(text.contains("Machine Trading factory at /f/mt"));
+        assert!(text.contains("ask #7 in the Machine Trading factory's ledger"));
+        assert!(text.contains("factory at /f/mt"));
         assert!(text.contains("stop at every gate"));
-        assert!(text.contains("`stage: <stage name>`"), "the floor depends on this line");
+        assert!(text.contains(r#"ask_update (factory: "machine-trading", ask: 7)"#), "the foreman keeps the ledger true: {text}");
+        assert!(text.contains("answer from ask_list"));
     }
 
     #[test]
