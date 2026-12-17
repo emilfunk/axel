@@ -293,3 +293,27 @@ fn starting_an_ask_focuses_its_thread() {
     assert_eq!(floor.focus.as_deref(), Some("t-new"));
     assert_eq!(floor.failure, None);
 }
+
+#[test]
+fn a_failed_worker_on_this_factory_is_red_and_counted() {
+    let mut floor = loaded_floor();
+    floor.apply(FloorEvent::Store(Box::new(DashboardData {
+        threads: vec![thread("t-work", "acme/api-service", &["task-worker"], StatusState::Error)],
+        agents: vec![agent("task-worker", StatusState::Error, Some("t-work")), agent("foreman", StatusState::Error, Some("elsewhere"))],
+        ..DashboardData::default()
+    })));
+    let failed: Vec<&str> = floor.failed().iter().map(|a| a.name.as_str()).collect();
+    assert_eq!(failed, ["task-worker"], "a failure on another factory's thread is not this floor's");
+    let text = screen(&floor, 0, 110, 40);
+    assert!(text.contains("✗ 1 failed"), "{text}");
+    let mut terminal = Terminal::new(TestBackend::new(110, 40)).unwrap();
+    terminal.draw(|f| render(f, &floor, 0)).unwrap();
+    let buffer = terminal.backend().buffer().clone();
+    let (x, y) = (0..40u16)
+        .find_map(|y| {
+            let row: String = (0..110u16).map(|x| buffer[(x, y)].symbol().to_string()).collect();
+            row.find("task-worker").map(|byte| (row[..byte].chars().count() as u16, y))
+        })
+        .unwrap();
+    assert!(!buffer[(x, y)].modifier.contains(ratatui::style::Modifier::DIM), "a failed worker is not dimmed");
+}

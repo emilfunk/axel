@@ -91,6 +91,10 @@ fn header(floor: &Floor, tick: u64) -> Vec<Line<'static>> {
     if waiting > 0 {
         now.push(Span::styled(format!("  ⏸ {}", t!("{n} waiting on you", n = waiting)), gate().add_modifier(Modifier::BOLD)));
     }
+    let failed = floor.failed().len();
+    if failed > 0 {
+        now.push(Span::styled(format!("  ✗ {}", t!("{n} failed", n = failed)), theme::danger().add_modifier(Modifier::BOLD)));
+    }
     if now.is_empty() {
         now.push(Span::styled(format!("  · {}", t!("all quiet")), dim()));
     }
@@ -158,7 +162,7 @@ fn work(lines: &mut Vec<Line<'static>>, floor: &Floor, selected: Option<&Row>, t
 
 fn workers(lines: &mut Vec<Line<'static>>, floor: &Floor, selected: Option<&Row>, tick: u64, width: usize) {
     let workers = floor.workers();
-    let busy = workers.iter().filter(|(_, p)| matches!(p, Presence::Here(a) if super::is_active(a.state))).count();
+    let busy = workers.iter().filter(|(_, p)| matches!(p, Presence::Here(a) if super::is_active(a.state) || a.state == StatusState::Error)).count();
     lines.push(heading(t!("WORKERS").to_string(), busy, bold(), None));
     let name_width = workers.iter().map(|(w, _)| w.name.chars().count()).max().unwrap_or(0);
     for (spec, presence) in workers {
@@ -166,6 +170,18 @@ fn workers(lines: &mut Vec<Line<'static>>, floor: &Floor, selected: Option<&Row>
         let star = if spec.role == axel_factory::WorkerRole::Foreman { "★ " } else { "  " };
         let name = format!("{:<name_width$}  ", spec.name);
         let line = match presence {
+            Presence::Here(agent) if agent.state == StatusState::Error => {
+                // Its latest session, on this factory's work, failed: stuck
+                // until the owner looks. Enter opens the thread with the error.
+                let title = agent.thread_title.clone().unwrap_or_default();
+                Line::from(vec![
+                    marker(selected == Some(&row)),
+                    Span::styled(star, gate()),
+                    Span::styled(name, theme::danger().add_modifier(Modifier::BOLD)),
+                    Span::styled(format!("✗ {}  ", t!("failed")), theme::danger().add_modifier(Modifier::BOLD)),
+                    Span::raw(fit(&title, width.saturating_sub(name_width + 24))),
+                ])
+            }
             Presence::Here(agent) if super::is_active(agent.state) => {
                 let color = Style::default().fg(theme::state_color(agent.state));
                 let title = agent.thread_title.clone().unwrap_or_default();

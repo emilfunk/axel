@@ -77,6 +77,20 @@ pub(super) fn is_active(state: crate::model::StatusState) -> bool {
     }
 }
 
+impl Floor {
+    /// Workers whose latest session, on one of this factory's threads,
+    /// failed: work is stuck until the owner looks.
+    pub fn failed(&self) -> Vec<&DashAgentRow> {
+        self.workers()
+            .into_iter()
+            .filter_map(|(_, presence)| match presence {
+                Presence::Here(agent) if agent.state == crate::model::StatusState::Error => Some(agent),
+                _ => None,
+            })
+            .collect()
+    }
+}
+
 /// Where a worker's agent is now.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Presence<'a> {
