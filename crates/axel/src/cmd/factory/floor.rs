@@ -91,6 +91,9 @@ pub fn open(path: &Path) -> Result<()> {
     let keep = 1.0 - f64::from(CONVERSATION_COLUMNS) / f64::from(columns.max(CONVERSATION_COLUMNS * 2));
     let messages = rex.split_right(&floor_block, t!("conversation"), &follow("messages"), keep, Some(&root), &env, false)?;
     rex.split_below(&messages, t!("composer"), &follow("composer"), CONVERSATION_RATIO, Some(&root), &env, false)?;
+    // Rex opens the window behind the current one even when asked to focus
+    // it; bring it forward once its panes are in place.
+    rex.focus_window(&window.window_id)?;
     Ok(())
 }
 
