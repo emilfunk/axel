@@ -415,6 +415,7 @@ version = "0.3.0"
 dependencies = [
  "anyhow",
  "axel-config",
+ "axel-factory",
  "axel-i18n",
  "axel-identity",
  "axel-inbox",
@@ -427,6 +428,7 @@ dependencies = [
  "ratatui",
  "serde",
  "serde_json",
+ "tempfile",
  "terminal-colorsaurus",
  "unicode-width",
 ]
