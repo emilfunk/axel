@@ -560,17 +560,17 @@ matrix moves with it, and this RFD is marked adopted.
 
 ## Decisions for the owner
 
-Each has a recommendation that the sketch above assumes. Any may be vetoed
-before phase 1 merges; D2 before phase 3 starts.
+Rulings given on 2026-12-17 are marked **ruled**; the rest are still
+recommendations that the sketch assumes. D2 must be ruled before phase 3.
 
-| | Decision | Recommendation |
+| | Decision | Status |
 |---|---|---|
-| D1 | Does a factory generate a team, or become a concept beside teams? | Generate. The team stays the runtime object; the factory is its source. |
-| D2 | May a model choose transitions when confined to declared edges and checked by code? | Yes. It is the only reading of the spec that keeps the controller deterministic. |
-| D3 | Profile names for workers | `<handle>-<worker>`, so factories never clash and mentions stay plain. |
+| D1 | Does a factory generate a team, or become a concept beside teams? | **Ruled: generate a team.** The team stays the runtime object; the factory is its source. |
+| D2 | May a model choose transitions when confined to declared edges and checked by code? | Open. Recommended: yes. It is the only reading of the spec that keeps the controller deterministic. |
+| D3 | Profile names for workers | Open. The owner finds `<handle>-<worker>` too long (`@solana-foundation-foreman`). Must stay unique across factories. |
 | D4 | Two inputs: `x-axel` in the tree for portable policy, a local bindings file for machine facts | Yes. One file would either leak local paths into a shared tree or make a foreign tree unusable. |
-| D5 | Trees that declare `schemaVersion: v1alpha1` | Read as an alias through the five measured renames only (see "What we learned"), each reported as a note; anything else in a `v1alpha1` tree is an Error. |
-| D6 | Factory defaults with project overrides, and how a repository joins a factory | See "Layering: factory, project, run". |
+| D5 | Trees that declare `schemaVersion: v1alpha1` | **Ruled: accept.** Read as an alias through the five measured renames only (see "What we learned"), each reported as a note; anything else in a `v1alpha1` tree is an Error. |
+| D6 | Factory defaults with project overrides, and how a repository joins a factory | **Ruled**: any number of factories; a project may override any field. See "Layering: factory, project, run". |
 
 ## Open questions
 
@@ -589,30 +589,34 @@ before phase 1 merges; D2 before phase 3 starts.
 
 ## Layering: factory, project, run
 
-Proposed after the owner's input on 2026-12-17. The owner works under two
-regimes, Solana Foundation and personal, and some Foundation repositories are
-staged under a personal GitHub account. So:
+Ruled by the owner on 2026-12-17 (D6). The owner may register any number of
+factories; the first two are `scarce` and `solana-foundation`. Some
+Foundation repositories are staged under a personal GitHub account. So:
 
 ```
-factory   foundation/ or personal/   org-wide defaults: skills, workers, blueprint, gates, limits
+factory   scarce/, solana-foundation/  defaults: skills, workers, blueprint, gates, limits
   project   the repository's AXEL.md   per-repository overrides
     run       flags on `factory run`    this run only
 ```
 
 - **Membership is declared, never inferred from the owner.** A repository
-  belongs to the factory whose `repositories` lists it; `ludo/foo` can sit in
-  the Foundation factory. A repository listed by two applied factories is
+  belongs to the factory whose `repositories` lists it; `lgalabru/foo` can
+  sit in `solana-foundation`. A repository listed by two applied factories is
   refused by `apply`.
-- **Project overrides live in the repository's `AXEL.md`**, versioned with
-  it, so they move when the repository moves.
-- **Asymmetric overrides.** A project may add or replace skills by name, add
-  per-worker instructions (the spec's `additional_instructions` slot), and
-  change model, harness or effort. It may only tighten limits and the spend
-  allowance. It may not remove gates, merge policy or blueprint edges.
+- **Project overrides live in the repository's `AXEL.md` frontmatter**,
+  versioned with it, so they move when the repository moves.
+- **A project may override any field** the factory sets: skills, per-worker
+  instructions, model, harness, effort, limits, the spend allowance, gates
+  and blueprint edges. The resolution order is factory, then project, then
+  run flags, with the spec's own rules (§4) for each field: an omitted field
+  inherits, lists and maps replace.
+- Because a project can change what a run does, `check` and `plan` show the
+  effective value of every overridden field and which layer set it, and the
+  run's digest covers the project overrides as well as the tree.
 
-Open: one factory per regime, or one factory with per-repository overlays
-(recommended: two); and whether a project may switch off a declared gate
-(recommended: no).
+Open: the frontmatter shape. It reuses the factory's own field names under one
+key (for example `factory: { workers: { implementer: { model: … } } }`), so
+nothing is spelled twice; settled in `CONTRACTS.md` in phase 2.
 
 ## Risks
 
