@@ -224,19 +224,6 @@ impl Store {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    /// The newest item of `kind` in a session, if any: what the floor reads to
-    /// learn which stage a worker was last handed (RFD 0011, "The floor").
-    pub fn latest_item_of_kind(&self, session_id: &str, kind: ItemKind) -> Result<Option<ConversationItem>, Error> {
-        Ok(self
-            .conn
-            .query_row(
-                &format!("SELECT {ITEM_COLS} FROM conversation_items WHERE session_id = ?1 AND kind = ?2 ORDER BY seq DESC LIMIT 1"),
-                params![session_id, kind.as_str()],
-                row_item,
-            )
-            .optional()?)
-    }
-
     /// Permissions and questions still waiting for an answer, oldest first;
     /// `thread_id` `None` means every thread.
     pub fn pending_items(&self, thread_id: Option<&str>) -> Result<Vec<ConversationItem>, Error> {

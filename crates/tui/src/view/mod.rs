@@ -198,7 +198,6 @@ mod tests {
                     spark: vec![1, 2, 5, 3, 8, 2, 1, 0, 4, 6],
                     last_event_at: Some(4_000),
                     active_session_id: Some("S1".into()),
-                    last_prompt: None,
                 },
                 DashAgentRow { name: "Nova".into(), state: StatusState::Blocked, ..Default::default() },
             ],

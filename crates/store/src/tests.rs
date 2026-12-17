@@ -1869,25 +1869,6 @@ fn unknown_enum_text_reads_leniently() {
 // --- managed runtime: conversation items (local-only) -------------------------
 
 #[test]
-fn latest_item_of_kind_is_the_newest_of_that_kind_in_the_session() {
-    let s = store();
-    let owner = Keypair::generate();
-    let t = s.create_thread(&owner, "t", "i", None).unwrap();
-    let s1 = s.start_session(&owner, &new_session(&t.id, &owner, "mac")).unwrap();
-    let s2 = s.start_session(&owner, &new_session(&t.id, &owner, "studio")).unwrap();
-    assert!(s.latest_item_of_kind(&s1.id, ItemKind::UserMessage).unwrap().is_none(), "none yet");
-    let text = |v: &str| serde_json::json!({"text": v});
-    s.push_item(&item(&s1, 1, ItemKind::UserMessage, None, None, text("stage: triage"))).unwrap();
-    s.push_item(&item(&s1, 1, ItemKind::AssistantMessage, None, None, text("done"))).unwrap();
-    s.push_item(&item(&s1, 2, ItemKind::UserMessage, None, None, text("stage: review"))).unwrap();
-    s.push_item(&item(&s2, 1, ItemKind::UserMessage, None, None, text("another session"))).unwrap();
-    let latest = s.latest_item_of_kind(&s1.id, ItemKind::UserMessage).unwrap().unwrap();
-    assert_eq!(latest.content, text("stage: review"));
-    let reply = s.latest_item_of_kind(&s1.id, ItemKind::AssistantMessage).unwrap().unwrap();
-    assert_eq!(reply.content, text("done"));
-}
-
-#[test]
 fn items_seq_per_session_patch_pending_and_thread_view() {
     let s = store();
     let owner = Keypair::generate();

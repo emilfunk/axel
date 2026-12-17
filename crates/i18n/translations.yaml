@@ -2473,8 +2473,6 @@
   zh-Hans: "蓝图"
 "NEEDS YOU":
   zh-Hans: "等你处理"
-"WORK":
-  zh-Hans: "工作"
 "WORKERS":
   zh-Hans: "工作者"
 "Pick a worker or a thread on the floor to follow its conversation here.":
@@ -2515,14 +2513,10 @@
   zh-Hans: "另有 {n} 个"
 "elsewhere":
   zh-Hans: "在别处"
-"{n} working":
-  zh-Hans: "{n} 个在工作"
 "all quiet":
   zh-Hans: "一切安静"
 "no stage reported yet":
   zh-Hans: "还没有报告阶段"
-"n new ask · ↑↓ select · enter show in the conversation panes · q quit":
-  zh-Hans: "n 新需求 · ↑↓ 选择 · Enter 在对话窗格中显示 · q 退出"
 "NEW ASK":
   zh-Hans: "新需求"
 "tab repository · enter hand it to the foreman · esc cancel":
@@ -2531,3 +2525,33 @@
   zh-Hans: "Axel 不知道 {repo} 的本地检出：先在那里打开一个话题"
 "could not start the ask: {error}":
   zh-Hans: "无法开始这个需求：{error}"
+"ASKS":
+  zh-Hans: "需求"
+"NOT TRACKED":
+  zh-Hans: "未跟踪"
+"c close · r reopen · x drop":
+  zh-Hans: "c 关闭 · r 重新打开 · x 放弃"
+"n new ask · ↑↓ select · enter show in the panes · c close · r reopen · x drop · t track · q quit":
+  zh-Hans: "n 新需求 · ↑↓ 选择 · Enter 在窗格中显示 · c 关闭 · r 重新打开 · x 放弃 · t 跟踪 · q 退出"
+"no agent named {name}: create it with axel agent new":
+  zh-Hans: "没有名为 {name} 的智能体：用 axel agent new 创建它"
+"queued":
+  zh-Hans: "排队中"
+"ready for you":
+  zh-Hans: "等你查看"
+"t track":
+  zh-Hans: "t 跟踪"
+"the factory's ledger is not open":
+  zh-Hans: "工厂的需求账本没有打开"
+"waiting on you":
+  zh-Hans: "等你处理"
+"x again to drop":
+  zh-Hans: "再按 x 放弃"
+"x drop":
+  zh-Hans: "x 放弃"
+"{n} closed":
+  zh-Hans: "{n} 个已关闭"
+"{n} ready for you":
+  zh-Hans: "{n} 个等你查看"
+"{n} running":
+  zh-Hans: "{n} 个进行中"

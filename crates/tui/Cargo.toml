@@ -14,6 +14,7 @@ axel-identity.workspace = true
 axel-inbox.workspace = true
 axel-config.workspace = true
 axel-factory.workspace = true
+axel-line.workspace = true
 ratatui.workspace = true
 unicode-width = "0.2"
 crossterm.workspace = true

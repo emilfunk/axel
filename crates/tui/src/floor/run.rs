@@ -23,6 +23,8 @@ pub struct FloorHost<'a> {
     pub focus: &'a dyn Fn(&str),
     /// Start an ask in a repository (`owner/name`); the new thread's id.
     pub ask: &'a dyn Fn(&str, &str) -> Result<String>,
+    /// Record an owner's command in the factory's ledger.
+    pub owner: &'a dyn Fn(&axel_line::Command) -> Result<()>,
 }
 
 /// Run the floor until the owner quits.
@@ -53,6 +55,11 @@ pub fn run(events: Receiver<FloorEvent>, mut floor: Floor, host: &FloorHost) -> 
                     }
                     Err(error) => floor.ask_failed(&repo, &text, format!("{error:#}")),
                 },
+                FloorAction::Owner(command) => {
+                    if let Err(error) = (host.owner)(&command) {
+                        floor.owner_error = Some(format!("{error:#}"));
+                    }
+                }
                 FloorAction::Quit => return Ok(()),
             }
         }

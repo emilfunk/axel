@@ -12,6 +12,8 @@ use ratatui::widgets::Paragraph;
 
 use super::blueprint::{self, SPINNER, StageMark, bold, dim, fit, gate, good, worker};
 use super::{Floor, Presence, Row};
+use axel_line::AskStatus;
+
 use crate::model::{RequestKind, StatusState};
 use crate::theme;
 
@@ -33,7 +35,8 @@ pub fn render(frame: &mut Frame, floor: &Floor, tick: u64) {
     let mut lines = Vec::new();
     let selected = floor.selected();
     needs_you(&mut lines, floor, selected.as_ref(), width);
-    work(&mut lines, floor, selected.as_ref(), tick, width);
+    asks(&mut lines, floor, selected.as_ref(), tick, width);
+    untracked(&mut lines, floor, selected.as_ref(), tick, width);
     workers(&mut lines, floor, selected.as_ref(), tick, width);
     blueprint_section(&mut lines, floor, tick, width);
     frame.render_widget(Paragraph::new(lines), body);
@@ -41,7 +44,7 @@ pub fn render(frame: &mut Frame, floor: &Floor, tick: u64) {
         ask_box(frame, floor, foot);
         return;
     }
-    let keys = t!("n new ask · ↑↓ select · enter show in the conversation panes · q quit");
+    let keys = t!("n new ask · ↑↓ select · enter show in the panes · c close · r reopen · x drop · t track · q quit");
     frame.render_widget(Paragraph::new(Line::from(Span::styled(keys.to_string(), dim()))), foot);
 }
 
@@ -88,14 +91,18 @@ fn header(floor: &Floor, tick: u64) -> Vec<Line<'static>> {
     } else if health.unsupported > 0 {
         title.push(Span::styled(format!("  ! {}", t!("{n} unsupported", n = health.unsupported)), gate()));
     }
-    let working = floor.work().iter().filter(|t| t.state == StatusState::Working).count();
-    let waiting = floor.requests().len() + floor.work().iter().filter(|t| t.state == StatusState::Blocked).count();
+    let count = |status: AskStatus| floor.asks().iter().filter(|a| a.status == status).count();
+    let (running, done) = (count(AskStatus::Running), count(AskStatus::Done));
+    let waiting = floor.requests().len() + count(AskStatus::Waiting);
     let mut now = Vec::new();
-    if working > 0 {
-        now.push(Span::styled(format!("  {} {}", spinner(tick), t!("{n} working", n = working)), accent()));
+    if running > 0 {
+        now.push(Span::styled(format!("  {} {}", spinner(tick), t!("{n} running", n = running)), accent()));
     }
     if waiting > 0 {
         now.push(Span::styled(format!("  ⏸ {}", t!("{n} waiting on you", n = waiting)), gate().add_modifier(Modifier::BOLD)));
+    }
+    if done > 0 {
+        now.push(Span::styled(format!("  ✓ {}", t!("{n} ready for you", n = done)), good().add_modifier(Modifier::BOLD)));
     }
     let failed = floor.failed().len();
     if failed > 0 {
@@ -106,6 +113,9 @@ fn header(floor: &Floor, tick: u64) -> Vec<Line<'static>> {
     }
     if let Some(failure) = &floor.failure {
         now.push(Span::styled(format!("  {failure}"), theme::danger()));
+    }
+    if let Some(error) = &floor.owner_error {
+        now.push(Span::styled(format!("  ✗ {error}"), theme::danger().add_modifier(Modifier::BOLD)));
     }
     vec![Line::from(title), Line::from(now)]
 }
@@ -144,25 +154,71 @@ fn needs_you(lines: &mut Vec<Line<'static>>, floor: &Floor, selected: Option<&Ro
     lines.push(Line::default());
 }
 
-fn work(lines: &mut Vec<Line<'static>>, floor: &Floor, selected: Option<&Row>, tick: u64, width: usize) {
-    let work = floor.work();
-    let quiet = floor.quiet();
-    let note = (quiet > 0).then(|| t!("{n} quiet", n = quiet).to_string());
-    lines.push(heading(t!("WORK").to_string(), work.len(), bold(), note));
-    let hidden = work.len().saturating_sub(super::WORK_ROWS_MAX);
-    for thread in work.into_iter().take(super::WORK_ROWS_MAX) {
-        let row = Row::Work(thread.id.clone());
-        let names: Vec<String> = thread.agents.iter().map(|(n, _)| n.clone()).collect();
-        // A finished or idle ask is listed for a while, quieter than live work.
-        let title_style = if super::is_active(thread.state) { bold() } else { Style::default() };
+/// The ledger: every open ask with its number, status, stage and words.
+fn asks(lines: &mut Vec<Line<'static>>, floor: &Floor, selected: Option<&Row>, tick: u64, width: usize) {
+    let asks = floor.asks();
+    let finished = floor.finished_asks();
+    let note = (finished > 0).then(|| t!("{n} closed", n = finished).to_string());
+    lines.push(heading(t!("ASKS").to_string(), asks.len(), bold(), note));
+    for ask in asks {
+        let row = Row::Ask(ask.id);
+        let is_selected = selected == Some(&row);
+        let (glyph, state, style) = match ask.status {
+            AskStatus::Running => (format!("{} ", spinner(tick)), String::new(), accent()),
+            AskStatus::Waiting => ("⏸ ".to_string(), t!("waiting on you").to_string(), gate().add_modifier(Modifier::BOLD)),
+            AskStatus::Done => ("✓ ".to_string(), t!("ready for you").to_string(), good().add_modifier(Modifier::BOLD)),
+            AskStatus::Queued => ("○ ".to_string(), t!("queued").to_string(), dim()),
+            AskStatus::Closed | AskStatus::Dropped => continue,
+        };
+        let stage = ask.stage.clone().unwrap_or_default();
         let mut spans = vec![
-            marker(selected == Some(&row)),
+            marker(is_selected),
+            Span::styled(glyph, style),
+            Span::styled(format!("{:<4}", ask.id.to_string()), bold()),
+            Span::styled(format!("{stage:<15} "), worker()),
+        ];
+        if !state.is_empty() {
+            spans.push(Span::styled(format!("{state}  "), style));
+        }
+        spans.push(Span::raw(fit(&ask.text, width.saturating_sub(40))));
+        if is_selected {
+            let hint = match ask.status {
+                AskStatus::Done => t!("c close · r reopen · x drop").to_string(),
+                _ if floor.pending_drop == Some(ask.id) => t!("x again to drop").to_string(),
+                _ => t!("x drop").to_string(),
+            };
+            spans.push(Span::styled(format!("   {hint}"), dim()));
+        }
+        lines.push(Line::from(spans));
+    }
+    lines.push(Line::default());
+}
+
+/// The factory's threads no ask accounts for: work done off the books.
+fn untracked(lines: &mut Vec<Line<'static>>, floor: &Floor, selected: Option<&Row>, tick: u64, width: usize) {
+    let rows = floor.untracked();
+    let quiet = floor.quiet();
+    if rows.is_empty() {
+        return;
+    }
+    let note = (quiet > 0).then(|| t!("{n} quiet", n = quiet).to_string());
+    lines.push(heading(t!("NOT TRACKED").to_string(), rows.len(), gate(), note));
+    let hidden = rows.len().saturating_sub(super::WORK_ROWS_MAX);
+    for thread in rows.into_iter().take(super::WORK_ROWS_MAX) {
+        let row = Row::Untracked(thread.id.clone());
+        let is_selected = selected == Some(&row);
+        let names: Vec<String> = thread.agents.iter().map(|(n, _)| n.clone()).collect();
+        let mut spans = vec![
+            marker(is_selected),
             state_icon(thread.state, tick),
-            Span::styled(fit(&thread.title, width.saturating_sub(40)), title_style),
+            Span::raw(fit(&thread.title, width.saturating_sub(40))),
             Span::styled(format!("  {}", names.join(", ")), worker()),
         ];
         if !super::is_active(thread.state) {
             spans.push(Span::styled(format!("  {}", ago(floor.now, thread.updated_at)), dim()));
+        }
+        if is_selected {
+            spans.push(Span::styled(format!("   {}", t!("t track")), dim()));
         }
         lines.push(Line::from(spans));
     }

@@ -24,7 +24,6 @@ fn factory_event() -> FloorEvent {
 
 fn agent(name: &str, state: StatusState, thread: Option<&str>) -> DashAgentRow {
     DashAgentRow {
-        last_prompt: None,
         name: name.into(),
         state,
         thread_id: thread.map(String::from),
@@ -93,7 +92,7 @@ fn threads_belong_to_the_factory_by_repository_not_by_agent() {
     let floor = loaded_floor();
     let requests: Vec<&str> = floor.requests().iter().map(|r| r.id.as_str()).collect();
     assert_eq!(requests, ["r1"], "the same worker's question on another repository is not this factory's");
-    let work: Vec<&str> = floor.work().iter().map(|t| t.id.as_str()).collect();
+    let work: Vec<&str> = floor.untracked().iter().map(|t| t.id.as_str()).collect();
     assert_eq!(work, ["t-work"], "another repository and a settled thread are left out; case does not matter");
     let workers: Vec<(&str, &str)> = floor
         .workers()
@@ -119,7 +118,7 @@ fn quiet_threads_are_counted_not_listed() {
         thread("t-failed", "acme/api-service", &[], StatusState::Error),
     ];
     floor.apply(FloorEvent::Store { data: Box::new(DashboardData { threads, ..DashboardData::default() }), now: NOW });
-    let work: Vec<&str> = floor.work().iter().map(|t| t.id.as_str()).collect();
+    let work: Vec<&str> = floor.untracked().iter().map(|t| t.id.as_str()).collect();
     assert_eq!(work, ["t-live"]);
     assert_eq!(floor.quiet(), 2);
 }
@@ -130,20 +129,20 @@ fn work_rows_are_capped_and_the_rest_counted() {
     let many: Vec<ThreadRow> =
         (0..WORK_ROWS_MAX + 5).map(|i| thread(&format!("t{i}"), "acme/api-service", &[], StatusState::Working)).collect();
     floor.apply(FloorEvent::Store { data: Box::new(DashboardData { threads: many, ..DashboardData::default() }), now: NOW });
-    assert_eq!(floor.work().len(), WORK_ROWS_MAX + 5);
-    let work_rows = floor.rows().iter().filter(|r| matches!(r, Row::Work(_))).count();
+    assert_eq!(floor.untracked().len(), WORK_ROWS_MAX + 5);
+    let work_rows = floor.rows().iter().filter(|r| matches!(r, Row::Untracked(_))).count();
     assert_eq!(work_rows, WORK_ROWS_MAX);
     assert!(screen(&floor, 0, 100, 60).contains("+5"), "the hidden ones are counted");
 }
 
 #[test]
-fn rows_run_requests_then_work_then_workers() {
+fn rows_run_requests_then_asks_then_untracked_then_workers() {
     let floor = loaded_floor();
     assert_eq!(
         floor.rows(),
         vec![
             Row::Request("r1".into()),
-            Row::Work("t-work".into()),
+            Row::Untracked("t-work".into()),
             Row::Worker("foreman".into()),
             Row::Worker("researcher".into()),
             Row::Worker("task-worker".into()),
@@ -311,7 +310,7 @@ fn a_failed_ask_keeps_its_text_and_its_reason_until_dismissed() {
 }
 
 #[test]
-fn recently_finished_asks_stay_listed_after_live_work() {
+fn recently_quiet_untracked_threads_stay_listed_after_live_ones() {
     let mut floor = loaded_floor();
     let at = |id: &str, state, updated_at| ThreadRow { updated_at, ..thread(id, "acme/api-service", &[], state) };
     let threads = vec![
@@ -321,7 +320,7 @@ fn recently_finished_asks_stay_listed_after_live_work() {
         at("idle-5m", StatusState::Idle, NOW - 300),
     ];
     floor.apply(FloorEvent::Store { data: Box::new(DashboardData { threads, ..DashboardData::default() }), now: NOW });
-    let work: Vec<&str> = floor.work().iter().map(|t| t.id.as_str()).collect();
+    let work: Vec<&str> = floor.untracked().iter().map(|t| t.id.as_str()).collect();
     assert_eq!(work, ["live", "idle-5m", "done-1h"], "live first, then the recent ones newest first");
     assert_eq!(floor.quiet(), 1, "only the day-old one is counted as quiet");
     assert!(screen(&floor, 0, 110, 40).contains("1h ago"));
@@ -351,77 +350,168 @@ fn a_failed_worker_on_this_factory_is_red_and_counted() {
     assert!(!buffer[(x, y)].modifier.contains(ratatui::style::Modifier::DIM), "a failed worker is not dimmed");
 }
 
-#[test]
-fn a_handoff_names_its_stage_in_any_case() {
-    assert_eq!(super::stage_named("Machine Trading factory, stage: private-change (prompt: …)").as_deref(), Some("private-change"));
-    assert_eq!(super::stage_named("Stage: triage (Machine Trading…)").as_deref(), Some("triage"));
-    assert_eq!(super::stage_named("stage:review\nmore"), Some("review".into()));
-    assert_eq!(super::stage_named("no marker here"), None);
-    assert_eq!(super::stage_named("stage: "), None);
+
+
+
+
+
+// --- the assembly line ----------------------------------------------------------
+
+use axel_line::{Actor, AskId, AskStatus, Command};
+
+fn line_config() -> axel_line::Config {
+    axel_line::Config {
+        factory: "acme".into(),
+        foreman: "FOREMAN".into(),
+        repositories: std::collections::BTreeSet::from(["acme/api-service".to_string()]),
+        stages: std::collections::BTreeSet::new(),
+    }
 }
 
-fn handed(name: &str, state: StatusState, stage: &str) -> DashAgentRow {
-    DashAgentRow { last_prompt: Some(format!("Machine Trading factory, stage: {stage} (prompt: …)")), ..agent(name, state, Some("t-work")) }
+/// A ledger with one ask per `(thread, status, stage)`, in order.
+fn ledger(asks: &[(&str, AskStatus, Option<&str>)]) -> axel_line::State {
+    let mut state = axel_line::State::default();
+    let config = line_config();
+    for (n, (thread, status, stage)) in asks.iter().enumerate() {
+        let id = AskId(n as u32 + 1);
+        let create = Command::Create { text: format!("ask on {thread}"), repo: "acme/api-service".into(), thread: Some(thread.to_string()) };
+        axel_line::apply(&mut state, Some(&config), &Actor::Owner, &create, 1).unwrap();
+        let foreman = Actor::Foreman { thread: thread.to_string() };
+        if let Some(stage) = stage {
+            let waiting = *status == AskStatus::Waiting;
+            let command = Command::Stage { ask: id, stage: stage.to_string(), waiting, note: String::new() };
+            axel_line::apply(&mut state, Some(&config), &foreman, &command, 2).unwrap();
+        }
+        if matches!(status, AskStatus::Done | AskStatus::Closed) {
+            axel_line::apply(&mut state, Some(&config), &foreman, &Command::Finish { ask: id, summary: "delivered".into() }, 3).unwrap();
+        }
+        if *status == AskStatus::Closed {
+            axel_line::apply(&mut state, Some(&config), &Actor::Owner, &Command::Close { ask: id }, 4).unwrap();
+        }
+    }
+    state
 }
 
-fn floor_with_agents(agents: Vec<DashAgentRow>) -> Floor {
-    let mut floor = Floor::new(PathBuf::from("/f"), None);
-    floor.apply(factory_event());
-    floor.apply(FloorEvent::Store { data: Box::new(DashboardData {
-        threads: vec![thread("t-work", "acme/api-service", &["task-worker"], StatusState::Working)],
-        agents,
-        ..DashboardData::default()
-    }), now: NOW });
+fn floor_with_line(asks: &[(&str, AskStatus, Option<&str>)]) -> Floor {
+    let mut floor = loaded_floor();
+    floor.apply(FloorEvent::Line(Box::new(ledger(asks))));
     floor
 }
 
+fn select(floor: &mut Floor, row: Row) {
+    for _ in 0..64 {
+        if floor.selected() == Some(row.clone()) {
+            return;
+        }
+        floor.handle_key(key(KeyCode::Down));
+    }
+    panic!("no row {row:?} in {:?}", floor.rows());
+}
+
 #[test]
-fn the_stage_a_worker_was_handed_is_marked_by_its_state() {
+fn asks_are_listed_by_what_needs_the_owner_first() {
+    let floor = floor_with_line(&[
+        ("q1", AskStatus::Queued, None),
+        ("r1", AskStatus::Running, Some("triage")),
+        ("d1", AskStatus::Done, Some("review")),
+        ("w1", AskStatus::Waiting, Some("spec")),
+        ("c1", AskStatus::Closed, Some("review")),
+    ]);
+    let order: Vec<u32> = floor.asks().iter().map(|a| a.id.0).collect();
+    assert_eq!(order, [4, 3, 2, 1], "waiting, done, running, queued; closed is not listed");
+    assert_eq!(floor.finished_asks(), 1);
+}
+
+#[test]
+fn a_tracked_thread_leaves_not_tracked_and_an_ask_focuses_its_thread() {
+    let mut floor = floor_with_line(&[("t-work", AskStatus::Running, Some("triage"))]);
+    assert!(floor.untracked().is_empty(), "t-work belongs to ask #1");
+    select(&mut floor, Row::Ask(AskId(1)));
+    assert_eq!(floor.handle_key(key(KeyCode::Enter)), FloorAction::Focus("t-work".into()));
+}
+
+#[test]
+fn c_closes_r_reopens_and_x_drops_only_when_pressed_twice() {
+    let mut floor = floor_with_line(&[("t-work", AskStatus::Done, Some("review"))]);
+    select(&mut floor, Row::Ask(AskId(1)));
+    assert_eq!(floor.handle_key(key(KeyCode::Char('c'))), FloorAction::Owner(Command::Close { ask: AskId(1) }));
+    assert_eq!(floor.handle_key(key(KeyCode::Char('r'))), FloorAction::Owner(Command::Reopen { ask: AskId(1), note: String::new() }));
+    assert_eq!(floor.handle_key(key(KeyCode::Char('x'))), FloorAction::Nothing, "the first x only arms");
+    assert_eq!(floor.pending_drop, Some(AskId(1)));
+    assert_eq!(floor.handle_key(key(KeyCode::Char('x'))), FloorAction::Owner(Command::Drop { ask: AskId(1), reason: String::new() }));
+    floor.handle_key(key(KeyCode::Char('x')));
+    floor.handle_key(key(KeyCode::Up));
+    assert_eq!(floor.pending_drop, None, "any other key disarms it");
+}
+
+#[test]
+fn t_tracks_an_untracked_thread_in_its_repository() {
+    let mut floor = loaded_floor();
+    select(&mut floor, Row::Untracked("t-work".into()));
+    let action = floor.handle_key(key(KeyCode::Char('t')));
+    let create = Command::Create { text: "title of t-work".into(), repo: "acme/api-service".into(), thread: Some("t-work".into()) };
+    assert_eq!(action, FloorAction::Owner(create));
+    select(&mut floor, Row::Worker("foreman".into()));
+    assert_eq!(floor.handle_key(key(KeyCode::Char('t'))), FloorAction::Nothing, "t on a worker does nothing");
+}
+
+#[test]
+fn an_owner_refusal_shows_until_the_next_key() {
+    let mut floor = loaded_floor();
+    floor.owner_error = Some("only a done ask closes".into());
+    assert!(screen(&floor, 0, 110, 40).contains("only a done ask closes"));
+    floor.handle_key(key(KeyCode::Down));
+    assert_eq!(floor.owner_error, None);
+}
+
+#[test]
+fn stages_are_marked_from_the_asks_on_them() {
     use super::blueprint::StageMark;
-    let floor = floor_with_agents(vec![handed("task-worker", StatusState::Working, "triage"), handed("researcher", StatusState::Done, "research")]);
+    let floor = floor_with_line(&[
+        ("q1", AskStatus::Queued, None),
+        ("r1", AskStatus::Running, Some("review")),
+        ("w1", AskStatus::Waiting, Some("review")),
+        ("d1", AskStatus::Done, Some("triage")),
+    ]);
     let drawn = floor.factory.as_ref().unwrap().blueprint.as_ref().unwrap();
-    let marks: Vec<(String, StageMark)> = floor.stage_marks().iter().map(|(s, m, _)| (drawn.stage(*s).name.clone(), *m)).collect();
-    assert_eq!(marks, [("research".to_string(), StageMark::Done), ("triage".to_string(), StageMark::Running)]);
+    let mut marks: Vec<(String, StageMark)> = floor.stage_marks().iter().map(|(s, m, _)| (drawn.stage(*s).name.clone(), *m)).collect();
+    marks.sort_by(|a, b| a.0.cmp(&b.0));
+    assert_eq!(marks, [("review".to_string(), StageMark::Waiting), ("triage".to_string(), StageMark::Done)], "waiting beats running on one stage");
 }
 
 #[test]
-fn an_unknown_stage_or_a_worker_elsewhere_marks_nothing() {
-    let elsewhere = DashAgentRow { thread_id: Some("t-other".into()), ..handed("task-worker", StatusState::Working, "triage") };
-    assert!(floor_with_agents(vec![elsewhere]).stage_marks().is_empty());
-    assert!(floor_with_agents(vec![handed("task-worker", StatusState::Working, "nonsense")]).stage_marks().is_empty());
-}
-
-#[test]
-fn running_beats_done_when_two_workers_name_one_stage() {
+fn a_running_ask_whose_thread_failed_marks_its_stage_failed() {
     use super::blueprint::StageMark;
-    let floor = floor_with_agents(vec![handed("foreman", StatusState::Done, "triage"), handed("task-worker", StatusState::Working, "triage")]);
-    let marks = floor.stage_marks();
-    assert_eq!(marks.len(), 1);
-    assert_eq!((marks[0].1, marks[0].2.as_str()), (StageMark::Running, "task-worker"));
+    let mut floor = floor_with_line(&[("t-work", AskStatus::Running, Some("review"))]);
+    let threads = vec![thread("t-work", "acme/api-service", &["task-worker"], StatusState::Error)];
+    floor.apply(FloorEvent::Store { data: Box::new(DashboardData { threads, ..DashboardData::default() }), now: NOW });
+    assert_eq!(floor.stage_marks()[0].1, StageMark::Failed);
 }
 
 #[test]
-fn the_running_stage_is_bright_and_spins_and_the_rest_is_dim() {
-    let floor = floor_with_agents(vec![handed("task-worker", StatusState::Working, "review")]);
-    let draw = |tick| {
-        let mut terminal = Terminal::new(TestBackend::new(120, 80)).unwrap();
-        terminal.draw(|f| render(f, &floor, tick)).unwrap();
-        terminal.backend().buffer().clone()
+fn the_screen_shows_the_ledger_and_lights_the_running_stage() {
+    let floor = floor_with_line(&[("t-work", AskStatus::Running, Some("review")), ("t-done", AskStatus::Done, Some("triage"))]);
+    let text = screen(&floor, 0, 120, 80);
+    assert!(text.contains("ASKS  2"), "{text}");
+    assert!(text.contains("#1"), "{text}");
+    assert!(text.contains("ready for you"), "{text}");
+    assert!(text.contains("1 running"), "{text}");
+    let mut terminal = Terminal::new(TestBackend::new(120, 80)).unwrap();
+    terminal.draw(|f| render(f, &floor, 3)).unwrap();
+    let buffer = terminal.backend().buffer().clone();
+    let row_of = |needle: &str| -> (String, u16) {
+        (0..80u16)
+            .find_map(|y| {
+                let row: String = (0..120u16).map(|x| buffer[(x, y)].symbol().to_string()).collect();
+                row.contains(needle).then_some((row, y))
+            })
+            .unwrap_or_else(|| panic!("no row with {needle}"))
     };
-    let buffer = draw(0);
-    let row_of = |buffer: &ratatui::buffer::Buffer, needle: &str| -> Option<(String, u16)> {
-        (0..80u16).find_map(|y| {
-            let row: String = (0..120u16).map(|x| buffer[(x, y)].symbol().to_string()).collect();
-            row.contains(needle).then_some((row, y))
-        })
-    };
-    let (review_row, y) = row_of(&buffer, " review  task-worker").expect("the review stage");
-    assert!(review_row.contains(super::blueprint::SPINNER[0]), "{review_row}");
-    let x = review_row[..review_row.find("review").unwrap()].chars().count() as u16;
-    assert!(!buffer[(x, y)].modifier.contains(ratatui::style::Modifier::DIM), "the running stage is bright");
-    let (spec_row, y) = row_of(&buffer, " spec  task-worker").expect("the spec stage");
-    let x = spec_row[..spec_row.find("spec").unwrap()].chars().count() as u16;
-    assert!(buffer[(x, y)].modifier.contains(ratatui::style::Modifier::DIM), "an unmarked stage is dim");
-    let (later, _) = row_of(&draw(1), " review  task-worker").unwrap();
-    assert!(later.contains(super::blueprint::SPINNER[1]), "it spins with the tick");
+    let (review, y) = row_of(" review  task-worker");
+    assert!(review.contains(super::blueprint::SPINNER[3]), "the running stage spins: {review}");
+    let x = review[..review.find("review").unwrap()].chars().count() as u16;
+    assert!(!buffer[(x, y)].modifier.contains(ratatui::style::Modifier::DIM));
+    let (spec, y) = row_of(" spec  task-worker");
+    let x = spec[..spec.find("spec").unwrap()].chars().count() as u16;
+    assert!(buffer[(x, y)].modifier.contains(ratatui::style::Modifier::DIM), "a stage no ask is on stays dim");
 }

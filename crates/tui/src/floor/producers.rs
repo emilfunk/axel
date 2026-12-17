@@ -3,6 +3,8 @@
 //! (its receiver dropped).
 
 use std::path::PathBuf;
+
+use axel_line::Ledger;
 use std::sync::mpsc::Sender;
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -63,6 +65,44 @@ pub fn watch_factory(root: PathBuf, events: Sender<FloorEvent>) -> JoinHandle<()
                 }
             }
             std::thread::sleep(FACTORY_POLL);
+        }
+    })
+}
+
+/// How often the ledger is read: as often as the store, since the foreman's
+/// sessions write it as they move asks.
+const LINE_POLL: Duration = Duration::from_millis(500);
+
+/// Read the factory's ledger every `LINE_POLL`; send it when it changed, and
+/// the first time. The floor's own commands write it through the host.
+pub fn watch_line(path: PathBuf, events: Sender<FloorEvent>) -> JoinHandle<()> {
+    std::thread::spawn(move || {
+        let mut ledger = match Ledger::open_existing(&path) {
+            Ok(ledger) => ledger,
+            Err(error) => {
+                // The host creates the ledger before starting this; without it
+                // the floor shows why and keeps the rest running.
+                let _ = events.send(FloorEvent::Failed(error.to_string()));
+                return;
+            }
+        };
+        let mut last: Option<axel_line::State> = None;
+        loop {
+            match ledger.state() {
+                Ok(state) if last.as_ref() != Some(state) => {
+                    last = Some(state.clone());
+                    if events.send(FloorEvent::Line(Box::new(state.clone()))).is_err() {
+                        return;
+                    }
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    if events.send(FloorEvent::Failed(error.to_string())).is_err() {
+                        return;
+                    }
+                }
+            }
+            std::thread::sleep(LINE_POLL);
         }
     })
 }

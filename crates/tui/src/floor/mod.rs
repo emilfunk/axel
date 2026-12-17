@@ -2,13 +2,15 @@
 //! fed by [`FloorEvent`]s from background producers and by keys; it answers
 //! with [`FloorAction`]s. Drawing is in `view`, the loop in `run`.
 //!
-//! What it shows before the blueprint runner exists: the open threads that
-//! work in the factory's repositories, what waits on the owner in them, each
-//! worker's live state, and the blueprint. A worker is the agent of its name
-//! (RFD 0011, D3); since agents are shared across factories, a thread belongs
-//! to the factory by its repositories, never by who is on it.
+//! It shows the assembly line (RFD 0011, "The assembly line"): every ask in
+//! the factory's ledger with its stage and status, the factory's threads no
+//! ask accounts for, what waits on the owner, each worker's live state, and
+//! the blueprint lit where the asks are. A worker is the agent of its name
+//! (D3); since agents are shared across factories, a thread belongs to the
+//! factory by its repositories, never by who is on it.
 
 pub mod blueprint;
+mod line;
 pub mod producers;
 mod run;
 mod view;
@@ -39,6 +41,8 @@ pub enum FloorEvent {
     Factory(Box<Loaded>),
     /// A fresh read of the store, and when it was read (Unix seconds).
     Store { data: Box<DashboardData>, now: i64 },
+    /// A fresh read of the factory's ledger of asks.
+    Line(Box<axel_line::State>),
     /// A producer failed; the floor keeps its last good data and shows this.
     Failed(String),
 }
@@ -52,6 +56,8 @@ pub enum FloorAction {
     /// Start a new ask: a thread in `repo` (`owner/name`) handed to the
     /// factory's foreman.
     Ask { repo: String, text: String },
+    /// Record the owner's command in the ledger (close, drop, reopen, track).
+    Owner(axel_line::Command),
     Quit,
 }
 
@@ -67,16 +73,10 @@ pub struct AskDraft {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Row {
     Request(String),
-    Work(String),
+    Ask(axel_line::AskId),
+    /// A factory thread no ask accounts for.
+    Untracked(String),
     Worker(String),
-}
-
-/// The stage a handoff names: the word after the first `stage:` (any case).
-fn stage_named(prompt: &str) -> Option<String> {
-    let lower = prompt.to_ascii_lowercase();
-    let at = lower.find("stage:")? + "stage:".len();
-    let name: String = prompt[at..].trim_start().chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').collect();
-    (!name.is_empty()).then_some(name)
 }
 
 /// Whether a thread has something happening: an agent working, or one
@@ -90,41 +90,6 @@ pub(super) fn is_active(state: crate::model::StatusState) -> bool {
 }
 
 impl Floor {
-    /// Where each stage stands, as far as the workers tell: a worker on this
-    /// factory's work whose last prompt starts a stage (`stage: <name>`, the
-    /// line a foreman opens each handoff with) marks that stage by its state.
-    /// When two workers name one stage, running beats waiting beats failed
-    /// beats done.
-    pub fn stage_marks(&self) -> Vec<(axel_factory::StageId, blueprint::StageMark, String)> {
-        use blueprint::StageMark;
-        use crate::model::StatusState;
-        let Some(drawn) = self.factory.as_ref().and_then(|f| f.blueprint.as_ref()) else { return Vec::new() };
-        let rank = |mark: StageMark| match mark {
-            StageMark::Running => 3,
-            StageMark::Waiting => 2,
-            StageMark::Failed => 1,
-            StageMark::Done => 0,
-        };
-        let mut marks: Vec<(axel_factory::StageId, StageMark, String)> = Vec::new();
-        for (worker, presence) in self.workers() {
-            let Presence::Here(agent) = presence else { continue };
-            let Some(name) = agent.last_prompt.as_deref().and_then(stage_named) else { continue };
-            let Some(stage) = drawn.stage_id(&name) else { continue };
-            let mark = match agent.state {
-                StatusState::Working => StageMark::Running,
-                StatusState::Blocked => StageMark::Waiting,
-                StatusState::Error => StageMark::Failed,
-                StatusState::Done | StatusState::Idle => StageMark::Done,
-            };
-            match marks.iter_mut().find(|(s, _, _)| *s == stage) {
-                Some(existing) if rank(mark) > rank(existing.1) => *existing = (stage, mark, worker.name.clone()),
-                Some(_) => {}
-                None => marks.push((stage, mark, worker.name.clone())),
-            }
-        }
-        marks
-    }
-
     /// Workers whose latest session, on one of this factory's threads,
     /// failed: work is stuck until the owner looks.
     pub fn failed(&self) -> Vec<&DashAgentRow> {
@@ -174,12 +139,18 @@ pub struct Floor {
     pub ask_error: Option<String>,
     /// When the store was last read (Unix seconds), to tell recent asks from old threads.
     pub now: i64,
+    /// The factory's ledger of asks, as last read.
+    pub line: axel_line::State,
+    /// Why the owner's last command on an ask was refused; shown until the next key.
+    pub owner_error: Option<String>,
+    /// An ask `x` was pressed on once; a second `x` drops it.
+    pub pending_drop: Option<axel_line::AskId>,
     selected: usize,
 }
 
 impl Floor {
     pub fn new(root: PathBuf, focus: Option<String>) -> Floor {
-        Floor { root, factory: None, health: Health::default(), store: DashboardData::default(), focus, failure: None, ask: None, ask_error: None, now: 0, selected: 0 }
+        Floor { root, factory: None, health: Health::default(), store: DashboardData::default(), focus, failure: None, ask: None, ask_error: None, now: 0, line: axel_line::State::default(), owner_error: None, pending_drop: None, selected: 0 }
     }
 
     pub fn apply(&mut self, event: FloorEvent) {
@@ -197,6 +168,7 @@ impl Floor {
                 self.now = now;
                 self.failure = None;
             }
+            FloorEvent::Line(line) => self.line = *line,
             FloorEvent::Failed(message) => self.failure = Some(message),
         }
         let rows = self.rows().len();
@@ -223,29 +195,7 @@ impl Floor {
         self.store.requests.iter().filter(|r| r.thread_id.as_deref().is_some_and(|t| threads.contains(t))).collect()
     }
 
-    /// The factory's open threads worth a look: those where something is
-    /// happening (an agent working, or blocked on the owner), then those that
-    /// went quiet within `RECENT_SECS`, newest first (a finished ask waits
-    /// for the owner to read it).
-    pub fn work(&self) -> Vec<&ThreadRow> {
-        let open = self.open_threads();
-        let mut active: Vec<&ThreadRow> = open.iter().copied().filter(|t| is_active(t.state)).collect();
-        let mut recent: Vec<&ThreadRow> = open.into_iter().filter(|t| !is_active(t.state) && self.is_recent(t)).collect();
-        recent.sort_by_key(|t| std::cmp::Reverse(t.updated_at));
-        active.extend(recent);
-        active
-    }
-
-    /// The factory's other open threads: quiet, and not touched lately.
-    pub fn quiet(&self) -> usize {
-        self.open_threads().into_iter().filter(|t| !is_active(t.state) && !self.is_recent(t)).count()
-    }
-
-    fn is_recent(&self, thread: &ThreadRow) -> bool {
-        self.now.saturating_sub(thread.updated_at) <= RECENT_SECS
-    }
-
-    fn open_threads(&self) -> Vec<&ThreadRow> {
+    pub(super) fn open_threads(&self) -> Vec<&ThreadRow> {
         let threads = self.factory_threads();
         self.store.threads.iter().filter(|t| !t.settled && threads.contains(t.id.as_str())).collect()
     }
@@ -264,7 +214,8 @@ impl Floor {
 
     pub fn rows(&self) -> Vec<Row> {
         let mut rows: Vec<Row> = self.requests().iter().map(|r| Row::Request(r.id.clone())).collect();
-        rows.extend(self.work().iter().take(WORK_ROWS_MAX).map(|t| Row::Work(t.id.clone())));
+        rows.extend(self.asks().iter().map(|a| Row::Ask(a.id)));
+        rows.extend(self.untracked().iter().take(WORK_ROWS_MAX).map(|t| Row::Untracked(t.id.clone())));
         rows.extend(self.workers().iter().map(|(w, _)| Row::Worker(w.name.clone())));
         rows
     }
@@ -277,7 +228,8 @@ impl Floor {
     pub fn thread_of(&self, row: &Row) -> Option<String> {
         match row {
             Row::Request(id) => self.store.requests.iter().find(|r| &r.id == id)?.thread_id.clone(),
-            Row::Work(id) => Some(id.clone()),
+            Row::Ask(id) => self.line.ask(*id)?.threads.first().cloned(),
+            Row::Untracked(id) => Some(id.clone()),
             Row::Worker(name) => match self.workers().into_iter().find(|(w, _)| &w.name == name)?.1 {
                 Presence::Here(agent) => agent.thread_id.clone(),
                 Presence::NoAgent | Presence::Elsewhere => None,
@@ -335,10 +287,40 @@ impl Floor {
         FloorAction::Nothing
     }
 
+    /// `c`, `x`, `r` and `t` on the selected row: the owner's commands on asks.
+    fn owner_key(&mut self, key: char) -> Option<FloorAction> {
+        use axel_line::Command;
+        let row = self.selected()?;
+        let drop_armed = self.pending_drop.take();
+        match (key, row) {
+            ('c', Row::Ask(ask)) => Some(FloorAction::Owner(Command::Close { ask })),
+            ('r', Row::Ask(ask)) => Some(FloorAction::Owner(Command::Reopen { ask, note: String::new() })),
+            ('x', Row::Ask(ask)) if drop_armed == Some(ask) => Some(FloorAction::Owner(Command::Drop { ask, reason: String::new() })),
+            ('x', Row::Ask(ask)) => {
+                self.pending_drop = Some(ask);
+                Some(FloorAction::Nothing)
+            }
+            ('t', Row::Untracked(id)) => {
+                let thread = self.store.threads.iter().find(|t| t.id == id)?;
+                let repo = self.repo_of(thread)?;
+                Some(FloorAction::Owner(Command::Create { text: thread.title.clone(), repo, thread: Some(id) }))
+            }
+            _ => None,
+        }
+    }
+
     pub fn handle_key(&mut self, key: KeyEvent) -> FloorAction {
         if self.ask.is_some() {
             return self.handle_ask_key(key);
         }
+        self.owner_error = None;
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        if let KeyCode::Char(c @ ('c' | 'x' | 'r' | 't')) = key.code
+            && !ctrl
+        {
+            return self.owner_key(c).unwrap_or(FloorAction::Nothing);
+        }
+        self.pending_drop = None;
         let rows = self.rows().len();
         match key.code {
             KeyCode::Char('n') => {
