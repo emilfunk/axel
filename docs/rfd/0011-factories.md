@@ -281,6 +281,7 @@ drop a limit.
 # factory.yaml
 x-axel:
   handle: acme                 # letters, digits, - and _; at most 64 bytes (team name rule)
+  autonomy: propose            # or dispatch; see "Foreman autonomy"
   limits:
     workersActiveMax: 2        # concurrent sessions that are not waiting
     startsMax: 32              # sessions started over the whole run
@@ -640,6 +641,45 @@ replies, marked as owner-to-worker exchanges it was not asked to answer.
   what"). If the owner tells a worker "skip review", the foreman and the
   worker may propose that edge; only a declared edge, chosen as the stage's
   `next` setting says, or an owner command moves the run.
+
+### Foreman autonomy
+
+Ruled by the owner on 2026-12-17: a setting, `x-axel.autonomy` in
+`factory.yaml`. Reading workers' reports, the foreman finds follow-up work.
+
+- `propose` (default): it adds the follow-ups to the queue as proposals;
+  each starts only once the owner accepts it.
+- `dispatch`: it writes and starts follow-ups itself, as an operator who
+  says "you have my permission to write future handoffs and dispatches as
+  needed" would. Limits, the spend allowance and every gate still apply.
+
+The loader reads and shows it (built); the runner honours it (phase 3).
+
+### Runner requirements from a hand-run factory
+
+The owner shared the prompts Mitchell Hashimoto uses to run parallel
+handoffs by hand in Rex. They describe what the runner should do, so they
+are requirements for phase 3, not only prompt text:
+
+- One run per handoff, started in parallel when the queue allows, each in a
+  Rex tab of its own.
+- Beside each run, a pane showing the hunk diff of the run's worktree,
+  waiting for the worktree to exist.
+- Workers leave their changes unstaged; nothing is committed until the owner
+  approves the handoff (a gate before a commit step).
+- On approval: take the handoff report (written to a file), commit as the
+  handoff says, following the factory's commit skill, and close the run's
+  tab. No push.
+- Follow-ups go to the queue under the factory's autonomy setting.
+
+### Starter prompts
+
+Factories start from a small library of prompts in that style (plain
+instructions, "we want to avoid" lists, permission to find nothing, hard
+boundaries stated flatly, a report at the end): a `simplify` stage, an
+adversarial review stage, and `commit-style` and `commit-shaping` skills.
+The commit skill keeps the owner's Conventional Commits header and writes
+the body in plain words. `axel factory new` (phase 5) scaffolds them.
 
 ### The work queue: a DAG of work items
 
