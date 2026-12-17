@@ -51,7 +51,7 @@ pub fn run(events: Receiver<FloorEvent>, mut floor: Floor, host: &FloorHost) -> 
                         (host.focus)(&thread);
                         floor.started(thread);
                     }
-                    Err(error) => floor.failure = Some(format!("{error:#}")),
+                    Err(error) => floor.ask_failed(&repo, &text, format!("{error:#}")),
                 },
                 FloorAction::Quit => return Ok(()),
             }

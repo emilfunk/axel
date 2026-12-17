@@ -2529,3 +2529,5 @@
   zh-Hans: "Tab 切换仓库 · Enter 交给领班 · Esc 取消"
 "no local checkout of {repo} known to Axel: open a thread in it once":
   zh-Hans: "Axel 不知道 {repo} 的本地检出：先在那里打开一个话题"
+"could not start the ask: {error}":
+  zh-Hans: "无法开始这个需求：{error}"

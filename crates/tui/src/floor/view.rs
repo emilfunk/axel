@@ -22,7 +22,11 @@ const SPARK_LEVELS: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇'
 
 pub fn render(frame: &mut Frame, floor: &Floor, tick: u64) {
     let area = frame.area();
-    let foot_rows = if floor.ask.is_some() { 3 } else { 1 };
+    let foot_rows = match (&floor.ask, &floor.ask_error) {
+        (Some(_), Some(_)) => 4,
+        (Some(_), None) => 3,
+        (None, _) => 1,
+    };
     let [head, body, foot] = Layout::vertical([Constraint::Length(2), Constraint::Min(1), Constraint::Length(foot_rows)]).areas(area);
     frame.render_widget(Paragraph::new(header(floor, tick)), head);
     let width = usize::from(body.width);
@@ -48,11 +52,15 @@ fn ask_box(frame: &mut Frame, floor: &Floor, area: ratatui::layout::Rect) {
     let text = draft.input.text();
     let cursor = draft.input.cursor();
     let (before, after): (String, String) = (text.chars().take(cursor).collect(), text.chars().skip(cursor).collect());
-    let lines = vec![
+    let mut lines = Vec::new();
+    if let Some(error) = &floor.ask_error {
+        lines.push(Line::from(Span::styled(format!("✗ {}", t!("could not start the ask: {error}", error = error)), theme::danger().add_modifier(Modifier::BOLD))));
+    }
+    lines.extend([
         Line::from(vec![Span::styled(format!("{}  ", t!("NEW ASK")), accent()), Span::styled(repo, worker().add_modifier(Modifier::BOLD))]),
         Line::from(vec![Span::styled("> ", accent()), Span::raw(before), Span::styled("▍", accent()), Span::raw(after)]),
         Line::from(Span::styled(t!("tab repository · enter hand it to the foreman · esc cancel").to_string(), dim())),
-    ];
+    ]);
     frame.render_widget(Paragraph::new(lines), area);
 }
 
@@ -145,12 +153,18 @@ fn work(lines: &mut Vec<Line<'static>>, floor: &Floor, selected: Option<&Row>, t
     for thread in work.into_iter().take(super::WORK_ROWS_MAX) {
         let row = Row::Work(thread.id.clone());
         let names: Vec<String> = thread.agents.iter().map(|(n, _)| n.clone()).collect();
-        lines.push(Line::from(vec![
+        // A finished or idle ask is listed for a while, quieter than live work.
+        let title_style = if super::is_active(thread.state) { bold() } else { Style::default() };
+        let mut spans = vec![
             marker(selected == Some(&row)),
             state_icon(thread.state, tick),
-            Span::styled(fit(&thread.title, width.saturating_sub(30)), bold()),
+            Span::styled(fit(&thread.title, width.saturating_sub(40)), title_style),
             Span::styled(format!("  {}", names.join(", ")), worker()),
-        ]));
+        ];
+        if !super::is_active(thread.state) {
+            spans.push(Span::styled(format!("  {}", ago(floor.now, thread.updated_at)), dim()));
+        }
+        lines.push(Line::from(spans));
     }
     if hidden > 0 {
         lines.push(Line::from(Span::styled(format!("  {}", t!("+{n} more", n = hidden)), dim())));
@@ -233,6 +247,18 @@ fn blueprint_section(lines: &mut Vec<Line<'static>>, floor: &Floor, tick: u64, w
 /// `line` with every span dim, its text unchanged.
 fn dimmed(line: Line<'static>) -> Line<'static> {
     Line::from(line.spans.into_iter().map(|s| Span::styled(s.content, dim())).collect::<Vec<_>>())
+}
+
+/// How long ago, roughly: "4m", "2h".
+fn ago(now: i64, then: i64) -> String {
+    let seconds = now.saturating_sub(then).max(0);
+    if seconds < 60 {
+        t!("just now").to_string()
+    } else if seconds < 3600 {
+        t!("{n}m ago", n = seconds / 60).to_string()
+    } else {
+        t!("{n}h ago", n = seconds / 3600).to_string()
+    }
 }
 
 /// A spinner while working, a mark otherwise.

@@ -25,6 +25,10 @@ use crate::model::{DashAgentRow, DashboardData, RequestRow, ThreadRow};
 /// is counted ("+N more").
 pub const WORK_ROWS_MAX: usize = 12;
 
+/// How long a thread that went quiet stays listed: a day, so an ask that
+/// finished while the owner was away is still there when they come back.
+pub const RECENT_SECS: i64 = 24 * 60 * 60;
+
 pub use run::{FloorHost, run, wait_for_focus};
 pub use view::render;
 
@@ -33,8 +37,8 @@ pub use view::render;
 pub enum FloorEvent {
     /// The factory tree was loaded again (it changed on disk).
     Factory(Box<Loaded>),
-    /// A fresh read of the store.
-    Store(Box<DashboardData>),
+    /// A fresh read of the store, and when it was read (Unix seconds).
+    Store { data: Box<DashboardData>, now: i64 },
     /// A producer failed; the floor keeps its last good data and shows this.
     Failed(String),
 }
@@ -165,12 +169,17 @@ pub struct Floor {
     pub failure: Option<String>,
     /// `Some` while the owner types a new ask.
     pub ask: Option<AskDraft>,
+    /// Why the last ask could not start. Stays until the owner sends another
+    /// ask or closes the box, so a failed ask is never lost silently.
+    pub ask_error: Option<String>,
+    /// When the store was last read (Unix seconds), to tell recent asks from old threads.
+    pub now: i64,
     selected: usize,
 }
 
 impl Floor {
     pub fn new(root: PathBuf, focus: Option<String>) -> Floor {
-        Floor { root, factory: None, health: Health::default(), store: DashboardData::default(), focus, failure: None, ask: None, selected: 0 }
+        Floor { root, factory: None, health: Health::default(), store: DashboardData::default(), focus, failure: None, ask: None, ask_error: None, now: 0, selected: 0 }
     }
 
     pub fn apply(&mut self, event: FloorEvent) {
@@ -183,8 +192,9 @@ impl Floor {
                 }
                 self.failure = None;
             }
-            FloorEvent::Store(store) => {
-                self.store = *store;
+            FloorEvent::Store { data, now } => {
+                self.store = *data;
+                self.now = now;
                 self.failure = None;
             }
             FloorEvent::Failed(message) => self.failure = Some(message),
@@ -213,15 +223,26 @@ impl Floor {
         self.store.requests.iter().filter(|r| r.thread_id.as_deref().is_some_and(|t| threads.contains(t))).collect()
     }
 
-    /// The factory's open threads where something is happening (an agent
-    /// working, or blocked on the owner), most urgent first.
+    /// The factory's open threads worth a look: those where something is
+    /// happening (an agent working, or blocked on the owner), then those that
+    /// went quiet within `RECENT_SECS`, newest first (a finished ask waits
+    /// for the owner to read it).
     pub fn work(&self) -> Vec<&ThreadRow> {
-        self.open_threads().into_iter().filter(|t| is_active(t.state)).collect()
+        let open = self.open_threads();
+        let mut active: Vec<&ThreadRow> = open.iter().copied().filter(|t| is_active(t.state)).collect();
+        let mut recent: Vec<&ThreadRow> = open.into_iter().filter(|t| !is_active(t.state) && self.is_recent(t)).collect();
+        recent.sort_by_key(|t| std::cmp::Reverse(t.updated_at));
+        active.extend(recent);
+        active
     }
 
-    /// The factory's other open threads: nobody is working on them.
+    /// The factory's other open threads: quiet, and not touched lately.
     pub fn quiet(&self) -> usize {
-        self.open_threads().into_iter().filter(|t| !is_active(t.state)).count()
+        self.open_threads().into_iter().filter(|t| !is_active(t.state) && !self.is_recent(t)).count()
+    }
+
+    fn is_recent(&self, thread: &ThreadRow) -> bool {
+        self.now.saturating_sub(thread.updated_at) <= RECENT_SECS
     }
 
     fn open_threads(&self) -> Vec<&ThreadRow> {
@@ -274,7 +295,15 @@ impl Floor {
     /// The host started the ask on `thread`: show it beside the floor.
     pub fn started(&mut self, thread: String) {
         self.focus = Some(thread);
-        self.failure = None;
+        self.ask_error = None;
+    }
+
+    /// The host could not start the ask: open the box again with its text,
+    /// and say why, so nothing typed is lost.
+    pub fn ask_failed(&mut self, repo: &str, text: &str, error: String) {
+        let index = self.factory.as_ref().and_then(|f| f.repositories.iter().position(|r| r.key() == repo)).unwrap_or(0);
+        self.ask = Some(AskDraft { input: crate::input::TextInput::with_text(text), repo: index });
+        self.ask_error = Some(error);
     }
 
     fn handle_ask_key(&mut self, key: KeyEvent) -> FloorAction {
@@ -282,8 +311,14 @@ impl Floor {
         let Some(draft) = self.ask.as_mut() else { return FloorAction::Nothing };
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         match key.code {
-            KeyCode::Esc => self.ask = None,
-            KeyCode::Char('c') if ctrl => self.ask = None,
+            KeyCode::Esc => {
+                self.ask = None;
+                self.ask_error = None;
+            }
+            KeyCode::Char('c') if ctrl => {
+                self.ask = None;
+                self.ask_error = None;
+            }
             KeyCode::Tab if repositories > 0 => draft.repo = (draft.repo + 1) % repositories,
             KeyCode::Enter if !draft.input.text().trim().is_empty() => {
                 let text = draft.input.text().trim().to_string();

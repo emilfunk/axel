@@ -869,6 +869,15 @@ nothing is spelled twice; settled in `CONTRACTS.md` in phase 2.
 
 ## What we learned
 
+- 2026-12-17 (floor, opus): Asks went missing in two ways. A failed ask's
+  error was cleared by the next store refresh and its text dropped, so it
+  vanished; it now reopens with its text and the reason until dismissed. A
+  finished ask counted as quiet and left the list; asks that went quiet in
+  the last day now stay listed. And each ask is its own thread with its own
+  foreman session, so a foreman knows only its ask: the owner expected one
+  foreman holding all of them. That is the work queue's job (one queue, one
+  controller), and the strongest reason to build it next.
+
 - 2026-12-17 (floor, opus): The first floor took a thread to be the
   factory's when one of its workers was on it. With shared agents that
   matched all 69 of the owner's open threads. Threads now belong by

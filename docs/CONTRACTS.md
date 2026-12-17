@@ -1273,7 +1273,7 @@ incompatible change to this shape.
 ### The floor (axel-tui `floor`, `axel factory open`)
 
 ```rust
-pub enum FloorEvent { Factory(Box<Loaded>), Store(Box<DashboardData>), Failed(String) }
+pub enum FloorEvent { Factory(Box<Loaded>), Store { data: Box<DashboardData>, now: i64 /* Unix s */ }, Failed(String) }
 pub enum FloorAction { Nothing, Focus(String /* thread id */), Ask { repo: String /* owner/name */, text: String }, Quit }
 pub struct FloorHost<'a> { pub focus: &'a dyn Fn(&str), pub ask: &'a dyn Fn(&str, &str) -> Result<String /* thread id */> }
 pub enum Row { Request(String), Work(String), Worker(String) }   // drawn in this order
@@ -1284,8 +1284,9 @@ impl Floor {
     // While an ask is typed: text keys edit, Tab cycles the factory's repositories, Enter sends (non-empty), Esc cancels.
     // A thread is the factory's when a project's repo key ends in /owner/name of one of its repositories.
     pub fn requests(&self) -> Vec<&RequestRow>;                  // pending, on the factory's threads
-    pub fn work(&self) -> Vec<&ThreadRow>;                       // its open threads that are working or blocked
+    pub fn work(&self) -> Vec<&ThreadRow>;                       // working or blocked, then quiet ones updated within RECENT_SECS (24 h), newest first
     pub fn quiet(&self) -> usize;                                // its other open threads, counted
+    pub fn ask_failed(&mut self, repo: &str, text: &str, error: String); // reopens the ask with its text; ask_error stays until Esc or a new ask
     pub fn workers(&self) -> Vec<(&axel_factory::Worker, Presence)>;  // NoAgent | Elsewhere | Here(&DashAgentRow)
 }
 pub fn run(events: Receiver<FloorEvent>, floor: Floor, host: &FloorHost) -> Result<()>;   // an Ask's thread is focused; its error shows in the header

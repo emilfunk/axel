@@ -37,7 +37,7 @@ pub fn watch_store(open: OpenStore, events: Sender<FloorEvent>) -> JoinHandle<()
         };
         loop {
             let event = match glue::load_dashboard(&store, &owner_pk, now_secs()) {
-                Ok(data) => FloorEvent::Store(Box::new(data)),
+                Ok(data) => FloorEvent::Store { data: Box::new(data), now: now_secs() },
                 Err(error) => FloorEvent::Failed(format!("{error:#}")),
             };
             if events.send(event).is_err() {

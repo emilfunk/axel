@@ -8,6 +8,9 @@ use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 
 use super::*;
+
+/// The store's clock in these tests; threads default to `updated_at` 0, a long time before.
+const NOW: i64 = 10 * RECENT_SECS;
 use crate::model::{DashAgentRow, DashboardData, RequestKind, RequestRow, StatusState, ThreadRow};
 
 fn fixture(name: &str) -> PathBuf {
@@ -58,7 +61,7 @@ fn thread(id: &str, repo: &str, agents: &[&str], state: StatusState) -> ThreadRo
 }
 
 fn store_event() -> FloorEvent {
-    FloorEvent::Store(Box::new(DashboardData {
+    FloorEvent::Store { data: Box::new(DashboardData {
         threads: vec![
             thread("t-work", "Acme/API-Service", &["task-worker"], StatusState::Working),
             // The same shared agent, on another factory's repository.
@@ -71,7 +74,7 @@ fn store_event() -> FloorEvent {
         ],
         requests: vec![request("r1", "task-worker", "t-work"), request("r2", "task-worker", "t-other")],
         ..DashboardData::default()
-    }))
+    }), now: NOW }
 }
 
 fn key(code: KeyCode) -> KeyEvent {
@@ -115,7 +118,7 @@ fn quiet_threads_are_counted_not_listed() {
         thread("t-idle", "acme/api-service", &[], StatusState::Idle),
         thread("t-failed", "acme/api-service", &[], StatusState::Error),
     ];
-    floor.apply(FloorEvent::Store(Box::new(DashboardData { threads, ..DashboardData::default() })));
+    floor.apply(FloorEvent::Store { data: Box::new(DashboardData { threads, ..DashboardData::default() }), now: NOW });
     let work: Vec<&str> = floor.work().iter().map(|t| t.id.as_str()).collect();
     assert_eq!(work, ["t-live"]);
     assert_eq!(floor.quiet(), 2);
@@ -126,7 +129,7 @@ fn work_rows_are_capped_and_the_rest_counted() {
     let mut floor = loaded_floor();
     let many: Vec<ThreadRow> =
         (0..WORK_ROWS_MAX + 5).map(|i| thread(&format!("t{i}"), "acme/api-service", &[], StatusState::Working)).collect();
-    floor.apply(FloorEvent::Store(Box::new(DashboardData { threads: many, ..DashboardData::default() })));
+    floor.apply(FloorEvent::Store { data: Box::new(DashboardData { threads: many, ..DashboardData::default() }), now: NOW });
     assert_eq!(floor.work().len(), WORK_ROWS_MAX + 5);
     let work_rows = floor.rows().iter().filter(|r| matches!(r, Row::Work(_))).count();
     assert_eq!(work_rows, WORK_ROWS_MAX);
@@ -170,7 +173,7 @@ fn selection_stays_within_the_rows() {
         floor.handle_key(key(KeyCode::Up));
     }
     assert_eq!(floor.selected(), Some(Row::Request("r1".into())));
-    floor.apply(FloorEvent::Store(Box::default()));
+    floor.apply(FloorEvent::Store { data: Box::default(), now: NOW });
     assert!(floor.selected().is_some_and(|r| matches!(r, Row::Worker(_))), "rows shrank; selection follows");
 }
 
@@ -289,20 +292,49 @@ fn esc_cancels_an_ask_and_tab_cycles_repositories() {
 #[test]
 fn starting_an_ask_focuses_its_thread() {
     let mut floor = loaded_floor();
-    floor.apply(FloorEvent::Failed("old".into()));
+    floor.ask_failed("acme/api-service", "x", "earlier failure".into());
     floor.started("t-new".into());
     assert_eq!(floor.focus.as_deref(), Some("t-new"));
-    assert_eq!(floor.failure, None);
+    assert_eq!(floor.ask_error, None);
+}
+
+#[test]
+fn a_failed_ask_keeps_its_text_and_its_reason_until_dismissed() {
+    let mut floor = loaded_floor();
+    floor.ask_failed("acme/api-service", "100x more arbs", "no local checkout".into());
+    assert_eq!(floor.ask.as_ref().map(|d| d.input.text()).as_deref(), Some("100x more arbs"), "nothing typed is lost");
+    floor.apply(store_event());
+    assert_eq!(floor.ask_error.as_deref(), Some("no local checkout"), "a store refresh does not wipe it");
+    assert!(screen(&floor, 0, 110, 40).contains("no local checkout"));
+    floor.handle_key(key(KeyCode::Esc));
+    assert!(floor.ask.is_none() && floor.ask_error.is_none());
+}
+
+#[test]
+fn recently_finished_asks_stay_listed_after_live_work() {
+    let mut floor = loaded_floor();
+    let at = |id: &str, state, updated_at| ThreadRow { updated_at, ..thread(id, "acme/api-service", &[], state) };
+    let threads = vec![
+        at("old-done", StatusState::Done, NOW - RECENT_SECS - 1),
+        at("done-1h", StatusState::Done, NOW - 3600),
+        at("live", StatusState::Working, NOW - 9000),
+        at("idle-5m", StatusState::Idle, NOW - 300),
+    ];
+    floor.apply(FloorEvent::Store { data: Box::new(DashboardData { threads, ..DashboardData::default() }), now: NOW });
+    let work: Vec<&str> = floor.work().iter().map(|t| t.id.as_str()).collect();
+    assert_eq!(work, ["live", "idle-5m", "done-1h"], "live first, then the recent ones newest first");
+    assert_eq!(floor.quiet(), 1, "only the day-old one is counted as quiet");
+    assert!(screen(&floor, 0, 110, 40).contains("1h ago"));
 }
 
 #[test]
 fn a_failed_worker_on_this_factory_is_red_and_counted() {
     let mut floor = loaded_floor();
-    floor.apply(FloorEvent::Store(Box::new(DashboardData {
+    floor.apply(FloorEvent::Store { data: Box::new(DashboardData {
         threads: vec![thread("t-work", "acme/api-service", &["task-worker"], StatusState::Error)],
         agents: vec![agent("task-worker", StatusState::Error, Some("t-work")), agent("foreman", StatusState::Error, Some("elsewhere"))],
         ..DashboardData::default()
-    })));
+    }), now: NOW });
     let failed: Vec<&str> = floor.failed().iter().map(|a| a.name.as_str()).collect();
     assert_eq!(failed, ["task-worker"], "a failure on another factory's thread is not this floor's");
     let text = screen(&floor, 0, 110, 40);
@@ -335,11 +367,11 @@ fn handed(name: &str, state: StatusState, stage: &str) -> DashAgentRow {
 fn floor_with_agents(agents: Vec<DashAgentRow>) -> Floor {
     let mut floor = Floor::new(PathBuf::from("/f"), None);
     floor.apply(factory_event());
-    floor.apply(FloorEvent::Store(Box::new(DashboardData {
+    floor.apply(FloorEvent::Store { data: Box::new(DashboardData {
         threads: vec![thread("t-work", "acme/api-service", &["task-worker"], StatusState::Working)],
         agents,
         ..DashboardData::default()
-    })));
+    }), now: NOW });
     floor
 }
 
