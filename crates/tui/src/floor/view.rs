@@ -24,7 +24,8 @@ const SPARK_LEVELS: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇'
 
 pub fn render(frame: &mut Frame, floor: &Floor, tick: u64) {
     let area = frame.area();
-    let [head, body, foot] = Layout::vertical([Constraint::Length(2), Constraint::Min(1), Constraint::Length(1)]).areas(area);
+    let foot_rows = if floor.ask.is_some() { 3 } else { 1 };
+    let [head, body, foot] = Layout::vertical([Constraint::Length(2), Constraint::Min(1), Constraint::Length(foot_rows)]).areas(area);
     frame.render_widget(Paragraph::new(header(floor, tick)), head);
     let width = usize::from(body.width);
     let mut lines = Vec::new();
@@ -34,8 +35,27 @@ pub fn render(frame: &mut Frame, floor: &Floor, tick: u64) {
     workers(&mut lines, floor, selected.as_ref(), tick, width);
     blueprint_section(&mut lines, floor, width);
     frame.render_widget(Paragraph::new(lines), body);
-    let keys = t!("↑↓ select · enter show in the conversation panes · q quit");
+    if floor.ask.is_some() {
+        ask_box(frame, floor, foot);
+        return;
+    }
+    let keys = t!("n new ask · ↑↓ select · enter show in the conversation panes · q quit");
     frame.render_widget(Paragraph::new(Line::from(Span::styled(keys.to_string(), dim()))), foot);
+}
+
+/// The new ask being typed: which repository, the text, the keys.
+fn ask_box(frame: &mut Frame, floor: &Floor, area: ratatui::layout::Rect) {
+    let Some(draft) = &floor.ask else { return };
+    let repo = floor.ask_repo().unwrap_or_default();
+    let text = draft.input.text();
+    let cursor = draft.input.cursor();
+    let (before, after): (String, String) = (text.chars().take(cursor).collect(), text.chars().skip(cursor).collect());
+    let lines = vec![
+        Line::from(vec![Span::styled(format!("{}  ", t!("NEW ASK")), accent()), Span::styled(repo, worker().add_modifier(Modifier::BOLD))]),
+        Line::from(vec![Span::styled("> ", accent()), Span::raw(before), Span::styled("▍", accent()), Span::raw(after)]),
+        Line::from(Span::styled(t!("tab repository · enter hand it to the foreman · esc cancel").to_string(), dim())),
+    ];
+    frame.render_widget(Paragraph::new(lines), area);
 }
 
 fn spinner(tick: u64) -> &'static str {

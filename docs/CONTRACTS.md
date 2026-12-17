@@ -1274,19 +1274,21 @@ incompatible change to this shape.
 
 ```rust
 pub enum FloorEvent { Factory(Box<Loaded>), Store(Box<DashboardData>), Failed(String) }
-pub enum FloorAction { Nothing, Focus(String /* thread id */), Quit }
+pub enum FloorAction { Nothing, Focus(String /* thread id */), Ask { repo: String /* owner/name */, text: String }, Quit }
+pub struct FloorHost<'a> { pub focus: &'a dyn Fn(&str), pub ask: &'a dyn Fn(&str, &str) -> Result<String /* thread id */> }
 pub enum Row { Request(String), Work(String), Worker(String) }   // drawn in this order
 impl Floor {
     pub fn new(root: PathBuf, focus: Option<String>) -> Floor;
     pub fn apply(&mut self, event: FloorEvent);                  // keeps the last factory that loaded without error
-    pub fn handle_key(&mut self, key: KeyEvent) -> FloorAction;  // ↑↓/jk select, Enter focus, q/Esc/Ctrl+C quit
+    pub fn handle_key(&mut self, key: KeyEvent) -> FloorAction;  // ↑↓/jk select, Enter focus, n new ask, q/Esc/Ctrl+C quit
+    // While an ask is typed: text keys edit, Tab cycles the factory's repositories, Enter sends (non-empty), Esc cancels.
     // A thread is the factory's when a project's repo key ends in /owner/name of one of its repositories.
     pub fn requests(&self) -> Vec<&RequestRow>;                  // pending, on the factory's threads
     pub fn work(&self) -> Vec<&ThreadRow>;                       // its open threads that are working or blocked
     pub fn quiet(&self) -> usize;                                // its other open threads, counted
     pub fn workers(&self) -> Vec<(&axel_factory::Worker, Presence)>;  // NoAgent | Elsewhere | Here(&DashAgentRow)
 }
-pub fn run(events: Receiver<FloorEvent>, floor: Floor, on_focus: &dyn Fn(&str)) -> Result<()>;
+pub fn run(events: Receiver<FloorEvent>, floor: Floor, host: &FloorHost) -> Result<()>;   // an Ask's thread is focused; its error shows in the header
 pub fn wait_for_focus(current: &dyn Fn() -> Option<String>, skip: Option<&str>) -> Result<Option<String>>;
 pub mod producers { pub fn watch_store(open: OpenStore, events: Sender<FloorEvent>) -> JoinHandle<()>;
                     pub fn watch_factory(root: PathBuf, events: Sender<FloorEvent>) -> JoinHandle<()>; }
@@ -1304,3 +1306,10 @@ FILE` (the conversation keeps 78 %). The focus file is
 `AXEL_HOME/floor/<dir>-<16 hex>/focus`, a thread id of at most 256 bytes of
 `[A-Za-z0-9_-]`, written to `focus.new` then renamed; anything else reads as
 no focus. Outside Rex, `open` runs the floor in the terminal.
+
+A new ask: the floor's host finds the most recently opened local project
+whose repo key ends in `/owner/name` (among the 512 most recent), records a
+thread there titled from the ask, and summons the factory's foreman on it
+with a first message naming the ask, the factory's path, and that it is to
+follow the blueprint and stop at every gate. No checkout known: the ask is
+refused with that reason.

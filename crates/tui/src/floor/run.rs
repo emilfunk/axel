@@ -17,9 +17,16 @@ const FRAME: Duration = Duration::from_millis(50);
 /// producers send a few events a second; the rest wait for the next frame.
 const EVENTS_PER_FRAME_MAX: usize = 64;
 
-/// Run the floor until the owner quits. `on_focus` is told each thread the
-/// owner picks for the conversation panes.
-pub fn run(events: Receiver<FloorEvent>, mut floor: Floor, on_focus: &dyn Fn(&str)) -> Result<()> {
+/// What the floor asks of its host.
+pub struct FloorHost<'a> {
+    /// Show this thread in the conversation panes.
+    pub focus: &'a dyn Fn(&str),
+    /// Start an ask in a repository (`owner/name`); the new thread's id.
+    pub ask: &'a dyn Fn(&str, &str) -> Result<String>,
+}
+
+/// Run the floor until the owner quits.
+pub fn run(events: Receiver<FloorEvent>, mut floor: Floor, host: &FloorHost) -> Result<()> {
     let mut terminal = ratatui::init();
     let started = Instant::now();
     let result = (|| -> Result<()> {
@@ -38,7 +45,14 @@ pub fn run(events: Receiver<FloorEvent>, mut floor: Floor, on_focus: &dyn Fn(&st
             }
             match floor.handle_key(key) {
                 FloorAction::Nothing => {}
-                FloorAction::Focus(thread) => on_focus(&thread),
+                FloorAction::Focus(thread) => (host.focus)(&thread),
+                FloorAction::Ask { repo, text } => match (host.ask)(&repo, &text) {
+                    Ok(thread) => {
+                        (host.focus)(&thread);
+                        floor.started(thread);
+                    }
+                    Err(error) => floor.failure = Some(format!("{error:#}")),
+                },
                 FloorAction::Quit => return Ok(()),
             }
         }

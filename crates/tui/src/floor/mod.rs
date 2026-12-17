@@ -25,7 +25,7 @@ use crate::model::{DashAgentRow, DashboardData, RequestRow, ThreadRow};
 /// is counted ("+N more").
 pub const WORK_ROWS_MAX: usize = 12;
 
-pub use run::{run, wait_for_focus};
+pub use run::{FloorHost, run, wait_for_focus};
 pub use view::render;
 
 /// What a producer tells the floor.
@@ -45,7 +45,18 @@ pub enum FloorAction {
     Nothing,
     /// Show this thread in the conversation and composer panes.
     Focus(String),
+    /// Start a new ask: a thread in `repo` (`owner/name`) handed to the
+    /// factory's foreman.
+    Ask { repo: String, text: String },
     Quit,
+}
+
+/// A new ask being typed (`n`): its text and which repository it is for.
+#[derive(Debug, Default)]
+pub struct AskDraft {
+    pub input: crate::input::TextInput,
+    /// Index into the factory's repositories.
+    pub repo: usize,
 }
 
 /// A selectable row, in the order drawn.
@@ -95,12 +106,14 @@ pub struct Floor {
     /// The thread the conversation panes show.
     pub focus: Option<String>,
     pub failure: Option<String>,
+    /// `Some` while the owner types a new ask.
+    pub ask: Option<AskDraft>,
     selected: usize,
 }
 
 impl Floor {
     pub fn new(root: PathBuf, focus: Option<String>) -> Floor {
-        Floor { root, factory: None, health: Health::default(), store: DashboardData::default(), focus, failure: None, selected: 0 }
+        Floor { root, factory: None, health: Health::default(), store: DashboardData::default(), focus, failure: None, ask: None, selected: 0 }
     }
 
     pub fn apply(&mut self, event: FloorEvent) {
@@ -194,9 +207,55 @@ impl Floor {
         }
     }
 
+    /// The repository (`owner/name`) the ask being typed is for.
+    pub fn ask_repo(&self) -> Option<String> {
+        let draft = self.ask.as_ref()?;
+        let repository = self.factory.as_ref()?.repositories.get(draft.repo)?;
+        Some(repository.key())
+    }
+
+    /// The host started the ask on `thread`: show it beside the floor.
+    pub fn started(&mut self, thread: String) {
+        self.focus = Some(thread);
+        self.failure = None;
+    }
+
+    fn handle_ask_key(&mut self, key: KeyEvent) -> FloorAction {
+        let repositories = self.factory.as_ref().map_or(0, |f| f.repositories.len());
+        let Some(draft) = self.ask.as_mut() else { return FloorAction::Nothing };
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        match key.code {
+            KeyCode::Esc => self.ask = None,
+            KeyCode::Char('c') if ctrl => self.ask = None,
+            KeyCode::Tab if repositories > 0 => draft.repo = (draft.repo + 1) % repositories,
+            KeyCode::Enter if !draft.input.text().trim().is_empty() => {
+                let text = draft.input.text().trim().to_string();
+                let Some(repo) = self.ask_repo() else { return FloorAction::Nothing };
+                self.ask = None;
+                return FloorAction::Ask { repo, text };
+            }
+            KeyCode::Backspace => draft.input.backspace(),
+            KeyCode::Left => draft.input.left(),
+            KeyCode::Right => draft.input.right(),
+            KeyCode::Char(c) if !ctrl => draft.input.insert_char(c),
+            _ => {}
+        }
+        FloorAction::Nothing
+    }
+
     pub fn handle_key(&mut self, key: KeyEvent) -> FloorAction {
+        if self.ask.is_some() {
+            return self.handle_ask_key(key);
+        }
         let rows = self.rows().len();
         match key.code {
+            KeyCode::Char('n') => {
+                // An ask needs a repository to work in.
+                if self.factory.as_ref().is_some_and(|f| !f.repositories.is_empty()) {
+                    self.ask = Some(AskDraft::default());
+                }
+                FloorAction::Nothing
+            }
             KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => FloorAction::Quit,
             KeyCode::Char('q') | KeyCode::Esc => FloorAction::Quit,
             KeyCode::Down | KeyCode::Char('j') => {

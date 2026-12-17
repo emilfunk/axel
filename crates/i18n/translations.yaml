@@ -2505,8 +2505,6 @@
   zh-Hans: "{n} 项不支持"
 "{n} waiting on you":
   zh-Hans: "{n} 项等你处理"
-"↑↓ select · enter show in the conversation panes · q quit":
-  zh-Hans: "↑↓ 选择 · Enter 在对话窗格中显示 · q 退出"
 "the foreman proposes follow-ups":
   zh-Hans: "领班提议后续工作"
 "the foreman dispatches follow-ups":
@@ -2523,3 +2521,11 @@
   zh-Hans: "一切安静"
 "no run in progress":
   zh-Hans: "没有进行中的运行"
+"n new ask · ↑↓ select · enter show in the conversation panes · q quit":
+  zh-Hans: "n 新需求 · ↑↓ 选择 · Enter 在对话窗格中显示 · q 退出"
+"NEW ASK":
+  zh-Hans: "新需求"
+"tab repository · enter hand it to the foreman · esc cancel":
+  zh-Hans: "Tab 切换仓库 · Enter 交给领班 · Esc 取消"
+"no local checkout of {repo} known to Axel: open a thread in it once":
+  zh-Hans: "Axel 不知道 {repo} 的本地检出：先在那里打开一个话题"

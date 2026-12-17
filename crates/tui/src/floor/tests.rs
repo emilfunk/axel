@@ -252,3 +252,44 @@ fn quiet_things_are_dim_and_live_things_are_not() {
     assert!(!dim_at(working), "a working worker is bright");
 }
 
+
+fn type_text(floor: &mut Floor, text: &str) {
+    for c in text.chars() {
+        floor.handle_key(key(KeyCode::Char(c)));
+    }
+}
+
+#[test]
+fn n_types_an_ask_and_enter_hands_it_over() {
+    let mut floor = loaded_floor();
+    assert_eq!(floor.handle_key(key(KeyCode::Char('n'))), FloorAction::Nothing);
+    assert!(floor.ask.is_some());
+    assert_eq!(floor.handle_key(key(KeyCode::Enter)), FloorAction::Nothing, "an empty ask is not sent");
+    type_text(&mut floor, "add a quote cache");
+    assert_eq!(floor.handle_key(key(KeyCode::Char('q'))), FloorAction::Nothing, "q types while asking; it does not quit");
+    floor.handle_key(key(KeyCode::Backspace));
+    let action = floor.handle_key(key(KeyCode::Enter));
+    assert_eq!(action, FloorAction::Ask { repo: "acme/api-service".into(), text: "add a quote cache".into() });
+    assert!(floor.ask.is_none(), "the draft closes once sent");
+}
+
+#[test]
+fn esc_cancels_an_ask_and_tab_cycles_repositories() {
+    let mut floor = loaded_floor();
+    floor.handle_key(key(KeyCode::Char('n')));
+    floor.handle_key(key(KeyCode::Tab));
+    assert_eq!(floor.ask_repo().as_deref(), Some("acme/api-service"), "one repository: tab stays on it");
+    type_text(&mut floor, "nope");
+    floor.handle_key(key(KeyCode::Esc));
+    assert!(floor.ask.is_none());
+    assert_eq!(floor.handle_key(key(KeyCode::Char('q'))), FloorAction::Quit, "keys act on the floor again");
+}
+
+#[test]
+fn starting_an_ask_focuses_its_thread() {
+    let mut floor = loaded_floor();
+    floor.apply(FloorEvent::Failed("old".into()));
+    floor.started("t-new".into());
+    assert_eq!(floor.focus.as_deref(), Some("t-new"));
+    assert_eq!(floor.failure, None);
+}

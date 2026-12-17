@@ -623,6 +623,15 @@ PRs whose run passed its own review stage; `d` opens the existing diff
 reader, ADR 0010). Answering a gate in place sends the same signed owner
 answer the thread view sends.
 
+#### Starting work from the floor
+
+`n` on the floor starts a new ask: type it, Tab picks the factory's
+repository, Enter creates a thread in that repository's local checkout and
+hands it to the foreman, and the conversation panes switch to it. Until the
+runner exists, the foreman follows the blueprint because its first message
+tells it to (the factory's path, follow the blueprint, stop at gates); the
+runner will make the same key start a run. Built in floor step 1.
+
 #### Chatting with a worker
 
 Picking a worker shows its conversation and composer beside the floor. The

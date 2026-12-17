@@ -11,7 +11,7 @@ use std::sync::mpsc;
 
 use anyhow::{Context, Result};
 use axel_i18n::t;
-use axel_tui::floor::{Floor, producers};
+use axel_tui::floor::{Floor, FloorHost, producers};
 
 use crate::cmd::{Ctx, ui};
 
@@ -21,6 +21,10 @@ const CONVERSATION_COLUMNS: u16 = 48;
 
 /// The share of the right column the conversation keeps over the composer.
 const CONVERSATION_RATIO: f64 = 0.78;
+
+/// Recent projects searched for a factory repository's checkout. The store
+/// lists them most recent first; an owner has a few hundred at most.
+const PROJECTS_SEARCHED_MAX: usize = 512;
 
 /// Bytes read from a focus file: a thread id is 26 characters.
 const FOCUS_BYTES_MAX: u64 = 256;
@@ -114,7 +118,47 @@ pub fn run_floor(root: &Path, focus: &Path) -> Result<()> {
             eprintln!("axel: {error:#}");
         }
     };
-    axel_tui::floor::run(events, floor, &on_focus)
+    let on_ask = |repo: &str, text: &str| start_ask(root, repo, text);
+    axel_tui::floor::run(events, floor, &FloorHost { focus: &on_focus, ask: &on_ask })
+}
+
+/// A new ask from the floor: a thread in the repository's local checkout,
+/// handed to the factory's foreman with what to follow. The thread's id.
+fn start_ask(root: &Path, repo: &str, text: &str) -> Result<String> {
+    assert!(!text.trim().is_empty(), "the floor sends only an ask with text");
+    let loaded = axel_factory::load(root);
+    let factory = loaded.factory.context(t!("the factory has errors: run axel factory check"))?;
+    let ctx = Ctx::open()?;
+    let checkout = checkout_of(&ctx, repo)?;
+    let thread = crate::cmd::thread::record_thread(&ctx, text, &[checkout])?;
+    let foreman = &factory.worker(factory.foreman).name;
+    ui::summon(&ctx, &thread.id, foreman, &kickoff(&factory.name, root, text), &[])?;
+    Ok(thread.id)
+}
+
+/// The most recently opened local checkout of `repo` (`owner/name`). Until
+/// `axel factory sync` places clones in the factory's `repos/`, Axel knows a
+/// checkout only once a thread has used it.
+fn checkout_of(ctx: &Ctx, repo: &str) -> Result<PathBuf> {
+    let suffix = format!("/{}", repo.to_ascii_lowercase());
+    let projects = ctx.store.recent_projects(PROJECTS_SEARCHED_MAX)?;
+    projects
+        .into_iter()
+        .filter(|p| p.repo_key.as_deref().is_some_and(|k| k.to_ascii_lowercase().ends_with(&suffix)))
+        .map(|p| p.path)
+        .find(|path| path.is_dir())
+        .with_context(|| t!("no local checkout of {repo} known to Axel: open a thread in it once", repo = repo).to_string())
+}
+
+/// The foreman's first message. Read by a model, so English, not translated.
+fn kickoff(factory: &str, root: &Path, ask: &str) -> String {
+    format!(
+        "New ask from the owner:\n\n{ask}\n\nRun it through the {factory} factory at {root}. Read its factory.yaml, \
+         stages/ and skills/, then follow the blueprint from its start. Route each stage to the worker it names, pass \
+         each stage's declared inputs, and stop at every gate for the owner's answer. You are the foreman: you route \
+         and report, you do not do the stages' work yourself.",
+        root = root.display()
+    )
 }
 
 /// One of the right-hand panes.
@@ -143,6 +187,14 @@ mod tests {
         assert_eq!(read_focus(&file), None, "a file past the bound names no thread");
         std::fs::write(&file, "x".repeat(FOCUS_BYTES_MAX as usize)).unwrap();
         assert!(read_focus(&file).is_some(), "a file at the bound is read");
+    }
+
+    #[test]
+    fn the_kickoff_names_the_ask_the_factory_and_the_foreman_s_role() {
+        let text = kickoff("Machine Trading", Path::new("/f/mt"), "add a quote cache");
+        assert!(text.contains("add a quote cache"));
+        assert!(text.contains("Machine Trading factory at /f/mt"));
+        assert!(text.contains("stop at every gate"));
     }
 
     #[test]
