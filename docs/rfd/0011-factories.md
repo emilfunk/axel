@@ -574,13 +574,67 @@ axel factory trigger HANDLE AUTOMATION --payload FILE      phase 5
 
 There is one way to start a run. `axel thread new` gains no `--factory` flag.
 
-### Terminal
+### The floor: a display for running factories
 
-Phase 3 reuses the swarm panel: one row per stage with its visit count and
-phase, the open gate, sessions, accounted spend against the allowance, and the
-same keys (`q` detach, `c` cancel, `t` open the thread). Gates use the existing
-question prompt. A dashboard grouping by factory and a graph view are later
-work and not required for any gate below.
+Asked for by the owner on 2026-12-17. Running factories is a different
+mindset from working in one thread, so it gets its own display, `axel floor`,
+one key away from the thread view and back. Both read the same store; the
+floor adds no record of its own.
+
+```
+┌ FLOOR ── all factories ▾ ─────────────────────────────────── $14.20 today ┐
+│ NEEDS YOU (3)                                                             │
+│ ▸ ⏸ spec approval   sf · agent-gateway   spec PR #41                 2h   │
+│   ⏸ next step       scarce · solex       triage → spec | implement?  20m  │
+│   ⏸ merge decision  sf · ai-skills       PR #12 · CI ✓ · review ✓     5m  │
+├────────────────────────────────────────┬──────────────────────────────────┤
+│ READY TO REVIEW                        │ WORKING                          │
+│   ai-skills  PR #12  +184 −22          │ @implementer  sf · agent-gateway │
+│   axel       branch  +41 −3            │   implement · 14m · $0.80        │
+├────────────────────────────────────────┴──────────────────────────────────┤
+│ RUNS  sf: 3 active · 1 parked    NEXT  Mon 09:00 weekly-deps (sf)         │
+└───────────────────────────────────────────────────────────────────────────┘
+ enter act   c chat   d diff   t open thread   f filter factory   p pause
+```
+
+- **Needs you** is one queue across every factory, ordered by how long each
+  item has blocked work: gates, `next: owner` choices, merge decisions and
+  agents' questions (`Store::pending_requests` already lists the last kind).
+  `enter` answers in place; the answer is the same signed owner answer the
+  thread view would send.
+- **Ready to review** lists branches and PRs whose run passed its own review
+  stage; `d` opens the diff in the existing reader (ADR 0010).
+- **Working** shows each agent's stage, repository, elapsed time and spend,
+  from hook and ACP status.
+- **Runs and automations**: parked runs with their reason, next firings.
+
+#### Chatting with a worker
+
+`c` on any worker opens a chat pane on the floor, bound to that worker's
+session on its stage's child thread; `t` opens the full thread instead. The
+owner may talk to any worker directly, bypassing the foreman.
+
+The foreman must know, and must not answer. The mechanism exists for one
+thread: `axel-acp`'s catch-up puts what an agent missed in front of its next
+prompt, without summoning it (`crates/acp/src/catchup.rs`). A factory run
+extends it across the run's threads: the foreman's catch-up on the run thread
+includes the owner's messages on the run's child threads and the workers'
+replies, marked as owner-to-worker exchanges it was not asked to answer.
+
+- Nothing is delivered to the foreman as a prompt and it is never summoned by
+  such a message; it reads them at its next turn, which the run starts anyway.
+- Catch-up is bounded (`MAX_ENTRIES = 8` today). Past the bound the foreman
+  gets a count and a reference to the child thread, not a silent cut.
+- A chat message never moves a run, in either direction (see "Who decides
+  what"). If the owner tells a worker "skip review", the foreman and the
+  worker may propose that edge; only a declared edge, chosen as the stage's
+  `next` setting says, or an owner command moves the run.
+
+Until the floor lands, phase 3 reuses the swarm panel for one run: one row per
+stage with its visit count and phase, the open gate, sessions, spend against
+the allowance, and its keys. The floor's inbox, working and automations
+sections need no runner and can ship in phase 2; its stage and review
+columns arrive with phase 3.
 
 ### Where the code goes
 
@@ -591,9 +645,9 @@ work and not required for any gate below.
 | `axel-store` | factory records and projection; one migration that keeps existing data (ADR 0011) |
 | `axel-swarm` | nothing in phases 1 to 2; in phase 3 only what the contract discussion decides for the blueprint journal |
 | `axel-mcp` | `stage_report`, `stage_gate`, `stage_transition`, offered to run sessions only |
-| `axel-acp` | nothing new expected; the controller uses the existing host and `mode_cap` |
+| `axel-acp` | catch-up that spans a run's threads, so the foreman reads owner-to-worker exchanges without being prompted |
 | `axel` (bin) | `cmd/factory/`: check, discovery, sync, adopt, plan/apply, the run controller, the panel; worktrees placed per factory; launch applies the thread's factory settings and installs only that team's skills |
-| `axel-tui` | the run panel; the ownership line in agent and team views |
+| `axel-tui` | the floor (inbox, review, working, runs, chat pane); the run panel; the ownership line in team views |
 
 ## Delivery plan and acceptance gates
 
