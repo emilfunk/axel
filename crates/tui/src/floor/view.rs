@@ -176,13 +176,12 @@ fn workers(lines: &mut Vec<Line<'static>>, floor: &Floor, selected: Option<&Row>
 fn blueprint_section(lines: &mut Vec<Line<'static>>, floor: &Floor, width: usize) {
     let Some(factory) = &floor.factory else { return };
     let Some(drawn) = &factory.blueprint else { return };
-    // No run is tracked yet (the runner is phase 3), so no stage is active.
-    let active: [axel_factory::StageId; 0] = [];
+    // No run is tracked yet (the runner is phase 3), so no stage is active
+    // and the whole drawing is dim. The runner will pass its active stages
+    // and draw this bright.
     let note = t!("no run in progress");
     lines.push(Line::from(vec![Span::styled(t!("BLUEPRINT").to_string(), dim()), Span::styled(format!("   {note}"), dim())]));
-    for line in blueprint::lines(factory, drawn, width, &active) {
-        lines.push(if active.is_empty() { dimmed(line) } else { line });
-    }
+    lines.extend(blueprint::lines(factory, drawn, width, &[]).into_iter().map(dimmed));
 }
 
 /// `line` with every span dim, its text unchanged.
