@@ -161,7 +161,14 @@ pub struct DashAgentRow {
     pub last_event_at: Option<i64>,
     /// Latest session that has not ended (what Enter focuses).
     pub active_session_id: Option<String>,
+    /// The start of the last prompt its latest session received, at most
+    /// `HANDOFF_HEAD_CHARS`: where a factory's foreman names the stage.
+    pub last_prompt: Option<String>,
 }
+
+/// Characters of a worker's last prompt kept for the floor: enough for the
+/// `stage: <name>` line a foreman starts a handoff with.
+pub const HANDOFF_HEAD_CHARS: usize = 512;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TokensPanel {

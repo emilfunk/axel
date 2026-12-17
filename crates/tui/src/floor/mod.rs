@@ -67,6 +67,14 @@ pub enum Row {
     Worker(String),
 }
 
+/// The stage a handoff names: the word after the first `stage:` (any case).
+fn stage_named(prompt: &str) -> Option<String> {
+    let lower = prompt.to_ascii_lowercase();
+    let at = lower.find("stage:")? + "stage:".len();
+    let name: String = prompt[at..].trim_start().chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').collect();
+    (!name.is_empty()).then_some(name)
+}
+
 /// Whether a thread has something happening: an agent working, or one
 /// blocked on the owner. Idle, done and failed sessions are quiet.
 pub(super) fn is_active(state: crate::model::StatusState) -> bool {
@@ -78,6 +86,41 @@ pub(super) fn is_active(state: crate::model::StatusState) -> bool {
 }
 
 impl Floor {
+    /// Where each stage stands, as far as the workers tell: a worker on this
+    /// factory's work whose last prompt starts a stage (`stage: <name>`, the
+    /// line a foreman opens each handoff with) marks that stage by its state.
+    /// When two workers name one stage, running beats waiting beats failed
+    /// beats done.
+    pub fn stage_marks(&self) -> Vec<(axel_factory::StageId, blueprint::StageMark, String)> {
+        use blueprint::StageMark;
+        use crate::model::StatusState;
+        let Some(drawn) = self.factory.as_ref().and_then(|f| f.blueprint.as_ref()) else { return Vec::new() };
+        let rank = |mark: StageMark| match mark {
+            StageMark::Running => 3,
+            StageMark::Waiting => 2,
+            StageMark::Failed => 1,
+            StageMark::Done => 0,
+        };
+        let mut marks: Vec<(axel_factory::StageId, StageMark, String)> = Vec::new();
+        for (worker, presence) in self.workers() {
+            let Presence::Here(agent) = presence else { continue };
+            let Some(name) = agent.last_prompt.as_deref().and_then(stage_named) else { continue };
+            let Some(stage) = drawn.stage_id(&name) else { continue };
+            let mark = match agent.state {
+                StatusState::Working => StageMark::Running,
+                StatusState::Blocked => StageMark::Waiting,
+                StatusState::Error => StageMark::Failed,
+                StatusState::Done | StatusState::Idle => StageMark::Done,
+            };
+            match marks.iter_mut().find(|(s, _, _)| *s == stage) {
+                Some(existing) if rank(mark) > rank(existing.1) => *existing = (stage, mark, worker.name.clone()),
+                Some(_) => {}
+                None => marks.push((stage, mark, worker.name.clone())),
+            }
+        }
+        marks
+    }
+
     /// Workers whose latest session, on one of this factory's threads,
     /// failed: work is stuck until the owner looks.
     pub fn failed(&self) -> Vec<&DashAgentRow> {

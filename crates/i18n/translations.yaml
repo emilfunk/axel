@@ -2519,8 +2519,8 @@
   zh-Hans: "{n} 个在工作"
 "all quiet":
   zh-Hans: "一切安静"
-"no run in progress":
-  zh-Hans: "没有进行中的运行"
+"no stage reported yet":
+  zh-Hans: "还没有报告阶段"
 "n new ask · ↑↓ select · enter show in the conversation panes · q quit":
   zh-Hans: "n 新需求 · ↑↓ 选择 · Enter 在对话窗格中显示 · q 退出"
 "NEW ASK":

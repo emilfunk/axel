@@ -420,6 +420,13 @@ fn dashboard_agents(
             }
             None => (None, String::new(), vec![0; 10], None, None),
         };
+        let last_prompt = match &latest {
+            Some(sess) => store
+                .latest_item_of_kind(&sess.id, axel_store::ItemKind::UserMessage)
+                .map_err(se)?
+                .and_then(|item| item.content.get("text").and_then(|t| t.as_str()).map(|t| t.chars().take(crate::model::HANDOFF_HEAD_CHARS).collect())),
+            None => None,
+        };
         let state = match (&status, &active, &latest) {
             (Some(st), _, _) => st.state,
             (None, Some(_), Some(sess)) => session_status_state(sess),
@@ -439,6 +446,7 @@ fn dashboard_agents(
             spark,
             last_event_at: status.map(|s| s.updated_at).or(latest.as_ref().map(|s| s.started_at)),
             active_session_id: active,
+            last_prompt,
         });
     }
     Ok(agents)

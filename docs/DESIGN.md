@@ -1426,4 +1426,6 @@ ones counted), each worker's live state, or "elsewhere" when its agent is on
 another factory's thread, and the blueprint. An
 edit that breaks the tree keeps the last good factory on screen with its error
 count. `n` starts a new ask: a thread in the chosen repository's checkout,
-handed to the foreman with the factory to follow, shown in the panes beside. The work queue and run progress come with the runner.
+handed to the foreman with the factory to follow, shown in the panes beside.
+The blueprint lights the stage each worker was last handed (the `stage:
+<name>` line the foreman opens a handoff with), spinning while it runs. The work queue and run progress come with the runner.

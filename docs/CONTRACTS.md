@@ -1292,7 +1292,16 @@ pub fn run(events: Receiver<FloorEvent>, floor: Floor, host: &FloorHost) -> Resu
 pub fn wait_for_focus(current: &dyn Fn() -> Option<String>, skip: Option<&str>) -> Result<Option<String>>;
 pub mod producers { pub fn watch_store(open: OpenStore, events: Sender<FloorEvent>) -> JoinHandle<()>;
                     pub fn watch_factory(root: PathBuf, events: Sender<FloorEvent>) -> JoinHandle<()>; }
-pub mod blueprint { pub fn lines(factory, blueprint, width, active: &[StageId]) -> Vec<Line<'static>>; pub fn plain(&Line) -> String; pub fn fit(&str, usize) -> String; }
+pub mod blueprint {
+    pub enum StageMark { Running, Waiting, Failed, Done }
+    pub fn lines(factory, blueprint, width, marks: &[(StageId, StageMark)], tick: u64) -> Vec<(Option<StageId> /* owning stage */, Line<'static>)>;
+    pub fn plain(&Line) -> String; pub fn fit(&str, usize) -> String; pub const SPINNER: [&str; 10];
+}
+impl Floor { pub fn stage_marks(&self) -> Vec<(StageId, StageMark, String /* worker */)>; pub fn failed(&self) -> Vec<&DashAgentRow>; }
+// A worker on the factory's work whose last prompt contains `stage: <name>` (any case) marks that stage:
+// Working → Running, Blocked → Waiting, Error → Failed, Done/Idle → Done; running > waiting > failed > done.
+// axel-tui model: DashAgentRow.last_prompt: Option<String>  // first HANDOFF_HEAD_CHARS (512) chars of its latest session's last user message
+// axel-store: Store::latest_item_of_kind(session_id, kind) -> Result<Option<ConversationItem>>
 // axel-tui root
 pub fn run_stream_following(store, owner_pk, current: &dyn Fn() -> Option<String>) -> Result<()>;
 pub fn run_compose_following(deps: Deps, current: &dyn Fn() -> Option<String>, on_question: &dyn Fn(&str)) -> Result<()>;

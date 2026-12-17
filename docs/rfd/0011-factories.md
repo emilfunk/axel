@@ -623,6 +623,16 @@ PRs whose run passed its own review stage; `d` opens the existing diff
 reader, ADR 0010). Answering a gate in place sends the same signed owner
 answer the thread view sends.
 
+#### The blueprint, live
+
+Until the runner reports stages, the floor reads them from the handoffs: the
+foreman begins every message it hands a worker with `stage: <name>` (its
+kickoff says so), and the floor takes the last prompt each worker received
+on the factory's work. That stage is drawn bright with its worker's state:
+spinning while it works, ⏸ when it waits on the owner, ✗ when its session
+failed, ✓ when done. Everything else stays dim. It is a convention, not
+enforcement; the runner will replace it with the stages it drives.
+
 #### Starting work from the floor
 
 `n` on the floor starts a new ask: type it, Tab picks the factory's

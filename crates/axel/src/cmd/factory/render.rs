@@ -153,7 +153,7 @@ fn workers(out: &mut String, factory: &EffectiveFactory, paint: &Paint, width: u
 fn blueprint(out: &mut String, factory: &EffectiveFactory, blueprint: &Blueprint, paint: &Paint, width: usize) {
     line(out, "");
     line(out, &paint.title(t!("Blueprint")));
-    for drawn in axel_tui::floor::blueprint::lines(factory, blueprint, width, &[]) {
+    for (_, drawn) in axel_tui::floor::blueprint::lines(factory, blueprint, width, &[], 0) {
         let text = if paint.enabled { axel_tui::to_ansi(&drawn) } else { axel_tui::floor::blueprint::plain(&drawn) };
         line(out, text.trim_end());
     }

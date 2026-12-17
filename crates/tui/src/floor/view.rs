@@ -10,13 +10,11 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
-use super::blueprint::{self, bold, dim, fit, gate, good, worker};
+use super::blueprint::{self, SPINNER, StageMark, bold, dim, fit, gate, good, worker};
 use super::{Floor, Presence, Row};
 use crate::model::{RequestKind, StatusState};
 use crate::theme;
 
-/// Braille spinner frames for something in progress.
-const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
 /// Spark cells per worker: the last ten minutes of the dashboard's series.
 const SPARK_CELLS: usize = 10;
@@ -33,7 +31,7 @@ pub fn render(frame: &mut Frame, floor: &Floor, tick: u64) {
     needs_you(&mut lines, floor, selected.as_ref(), width);
     work(&mut lines, floor, selected.as_ref(), tick, width);
     workers(&mut lines, floor, selected.as_ref(), tick, width);
-    blueprint_section(&mut lines, floor, width);
+    blueprint_section(&mut lines, floor, tick, width);
     frame.render_widget(Paragraph::new(lines), body);
     if floor.ask.is_some() {
         ask_box(frame, floor, foot);
@@ -208,16 +206,28 @@ fn workers(lines: &mut Vec<Line<'static>>, floor: &Floor, selected: Option<&Row>
     lines.push(Line::default());
 }
 
-/// The blueprint, dimmed whole until a run is in progress on it.
-fn blueprint_section(lines: &mut Vec<Line<'static>>, floor: &Floor, width: usize) {
+/// The blueprint: the stages the workers report are drawn bright with their
+/// mark (spinning while running); everything else is dim.
+fn blueprint_section(lines: &mut Vec<Line<'static>>, floor: &Floor, tick: u64, width: usize) {
     let Some(factory) = &floor.factory else { return };
     let Some(drawn) = &factory.blueprint else { return };
-    // No run is tracked yet (the runner is phase 3), so no stage is active
-    // and the whole drawing is dim. The runner will pass its active stages
-    // and draw this bright.
-    let note = t!("no run in progress");
-    lines.push(Line::from(vec![Span::styled(t!("BLUEPRINT").to_string(), dim()), Span::styled(format!("   {note}"), dim())]));
-    lines.extend(blueprint::lines(factory, drawn, width, &[]).into_iter().map(dimmed));
+    let reported = floor.stage_marks();
+    let marks: Vec<(axel_factory::StageId, StageMark)> = reported.iter().map(|(s, m, _)| (*s, *m)).collect();
+    let mut heading = vec![Span::styled(t!("BLUEPRINT").to_string(), if marks.is_empty() { dim() } else { bold() })];
+    let now = reported.iter().find(|(_, m, _)| *m == StageMark::Running).or_else(|| reported.first());
+    match now {
+        Some((stage, mark, who)) => {
+            let name = drawn.stage(*stage).name.clone();
+            let style = if *mark == StageMark::Running { accent() } else { dim() };
+            heading.push(Span::styled(format!("   {name} · {who}"), style));
+        }
+        None => heading.push(Span::styled(format!("   {}", t!("no stage reported yet")), dim())),
+    }
+    lines.push(Line::from(heading));
+    for (owner, line) in blueprint::lines(factory, drawn, width, &marks, tick) {
+        let lit = owner.is_some_and(|stage| marks.iter().any(|(s, _)| *s == stage));
+        lines.push(if lit { line } else { dimmed(line) });
+    }
 }
 
 /// `line` with every span dim, its text unchanged.

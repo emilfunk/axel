@@ -21,6 +21,7 @@ fn factory_event() -> FloorEvent {
 
 fn agent(name: &str, state: StatusState, thread: Option<&str>) -> DashAgentRow {
     DashAgentRow {
+        last_prompt: None,
         name: name.into(),
         state,
         thread_id: thread.map(String::from),
@@ -316,4 +317,79 @@ fn a_failed_worker_on_this_factory_is_red_and_counted() {
         })
         .unwrap();
     assert!(!buffer[(x, y)].modifier.contains(ratatui::style::Modifier::DIM), "a failed worker is not dimmed");
+}
+
+#[test]
+fn a_handoff_names_its_stage_in_any_case() {
+    assert_eq!(super::stage_named("Machine Trading factory, stage: private-change (prompt: …)").as_deref(), Some("private-change"));
+    assert_eq!(super::stage_named("Stage: triage (Machine Trading…)").as_deref(), Some("triage"));
+    assert_eq!(super::stage_named("stage:review\nmore"), Some("review".into()));
+    assert_eq!(super::stage_named("no marker here"), None);
+    assert_eq!(super::stage_named("stage: "), None);
+}
+
+fn handed(name: &str, state: StatusState, stage: &str) -> DashAgentRow {
+    DashAgentRow { last_prompt: Some(format!("Machine Trading factory, stage: {stage} (prompt: …)")), ..agent(name, state, Some("t-work")) }
+}
+
+fn floor_with_agents(agents: Vec<DashAgentRow>) -> Floor {
+    let mut floor = Floor::new(PathBuf::from("/f"), None);
+    floor.apply(factory_event());
+    floor.apply(FloorEvent::Store(Box::new(DashboardData {
+        threads: vec![thread("t-work", "acme/api-service", &["task-worker"], StatusState::Working)],
+        agents,
+        ..DashboardData::default()
+    })));
+    floor
+}
+
+#[test]
+fn the_stage_a_worker_was_handed_is_marked_by_its_state() {
+    use super::blueprint::StageMark;
+    let floor = floor_with_agents(vec![handed("task-worker", StatusState::Working, "triage"), handed("researcher", StatusState::Done, "research")]);
+    let drawn = floor.factory.as_ref().unwrap().blueprint.as_ref().unwrap();
+    let marks: Vec<(String, StageMark)> = floor.stage_marks().iter().map(|(s, m, _)| (drawn.stage(*s).name.clone(), *m)).collect();
+    assert_eq!(marks, [("research".to_string(), StageMark::Done), ("triage".to_string(), StageMark::Running)]);
+}
+
+#[test]
+fn an_unknown_stage_or_a_worker_elsewhere_marks_nothing() {
+    let elsewhere = DashAgentRow { thread_id: Some("t-other".into()), ..handed("task-worker", StatusState::Working, "triage") };
+    assert!(floor_with_agents(vec![elsewhere]).stage_marks().is_empty());
+    assert!(floor_with_agents(vec![handed("task-worker", StatusState::Working, "nonsense")]).stage_marks().is_empty());
+}
+
+#[test]
+fn running_beats_done_when_two_workers_name_one_stage() {
+    use super::blueprint::StageMark;
+    let floor = floor_with_agents(vec![handed("foreman", StatusState::Done, "triage"), handed("task-worker", StatusState::Working, "triage")]);
+    let marks = floor.stage_marks();
+    assert_eq!(marks.len(), 1);
+    assert_eq!((marks[0].1, marks[0].2.as_str()), (StageMark::Running, "task-worker"));
+}
+
+#[test]
+fn the_running_stage_is_bright_and_spins_and_the_rest_is_dim() {
+    let floor = floor_with_agents(vec![handed("task-worker", StatusState::Working, "review")]);
+    let draw = |tick| {
+        let mut terminal = Terminal::new(TestBackend::new(120, 80)).unwrap();
+        terminal.draw(|f| render(f, &floor, tick)).unwrap();
+        terminal.backend().buffer().clone()
+    };
+    let buffer = draw(0);
+    let row_of = |buffer: &ratatui::buffer::Buffer, needle: &str| -> Option<(String, u16)> {
+        (0..80u16).find_map(|y| {
+            let row: String = (0..120u16).map(|x| buffer[(x, y)].symbol().to_string()).collect();
+            row.contains(needle).then_some((row, y))
+        })
+    };
+    let (review_row, y) = row_of(&buffer, " review  task-worker").expect("the review stage");
+    assert!(review_row.contains(super::blueprint::SPINNER[0]), "{review_row}");
+    let x = review_row[..review_row.find("review").unwrap()].chars().count() as u16;
+    assert!(!buffer[(x, y)].modifier.contains(ratatui::style::Modifier::DIM), "the running stage is bright");
+    let (spec_row, y) = row_of(&buffer, " spec  task-worker").expect("the spec stage");
+    let x = spec_row[..spec_row.find("spec").unwrap()].chars().count() as u16;
+    assert!(buffer[(x, y)].modifier.contains(ratatui::style::Modifier::DIM), "an unmarked stage is dim");
+    let (later, _) = row_of(&draw(1), " review  task-worker").unwrap();
+    assert!(later.contains(super::blueprint::SPINNER[1]), "it spins with the tick");
 }

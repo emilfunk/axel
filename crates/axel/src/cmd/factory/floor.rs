@@ -155,7 +155,8 @@ fn kickoff(factory: &str, root: &Path, ask: &str) -> String {
     format!(
         "New ask from the owner:\n\n{ask}\n\nRun it through the {factory} factory at {root}. Read its factory.yaml, \
          stages/ and skills/, then follow the blueprint from its start. Route each stage to the worker it names, pass \
-         each stage's declared inputs, and stop at every gate for the owner's answer. You are the foreman: you route \
+         each stage's declared inputs, and stop at every gate for the owner's answer. Begin every message you hand a \
+         worker with the line `stage: <stage name>`, exactly: the floor reads it to show where the work is. You are the foreman: you route \
          and report, you do not do the stages' work yourself.",
         root = root.display()
     )
@@ -195,6 +196,7 @@ mod tests {
         assert!(text.contains("add a quote cache"));
         assert!(text.contains("Machine Trading factory at /f/mt"));
         assert!(text.contains("stop at every gate"));
+        assert!(text.contains("`stage: <stage name>`"), "the floor depends on this line");
     }
 
     #[test]
